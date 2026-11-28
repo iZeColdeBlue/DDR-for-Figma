@@ -25,12 +25,35 @@ export function parseRepoLink(link: string): { owner: string; repo: string } | n
 
 export const repoLink = (owner: string, repo: string) => (owner && repo ? `github.com/${owner}/${repo}` : "");
 
-/** Effective value = personal override if set, else the file value. */
-export function effective(file: FileConfig, user: UserConfig): { branch: string; docsFolder: string } {
+/** Effective value = personal override if set, else the file value. An empty folder is the repository root. */
+export function effective(file: FileConfig, user: UserConfig): { owner: string; repo: string; branch: string; docsFolder: string; overridden: boolean } {
+  const ov = parseRepoLink(user.repoOverride);
   return {
+    owner: ov?.owner ?? file.owner,
+    repo: ov?.repo ?? file.repo,
     branch: user.branchOverride.trim() || file.branch.trim(),
-    docsFolder: normalizeFolder(user.folderOverride.trim() || file.docsFolder || "docs"),
+    docsFolder: normalizeFolder(user.folderOverride.trim() || file.docsFolder),
+    overridden: !!(ov || user.branchOverride.trim() || user.folderOverride.trim()),
   };
+}
+
+/** Home "This file saves to": `owner/repo · branch · folder/`, leaving out unknown branch and empty folder. */
+export function savesTo(e: ReturnType<typeof effective>, defaultBranch: string): string {
+  const parts = [`${e.owner}/${e.repo}`, e.branch || defaultBranch, e.docsFolder && e.docsFolder + "/"].filter(Boolean);
+  return parts.join(" · ") + (e.overridden ? " (your override)" : "");
+}
+
+export type IssueKind = "warning" | "conflict" | "error";
+export type DocState = { kind: "synced" | "notSynced" | IssueKind; label: string };
+const SEVERITY: IssueKind[] = ["error", "conflict", "warning"];
+const WORDS = { error: "Error", conflict: "Conflict", warning: "Warning" };
+/** Most severe issue wins; the label counts the issues of that kind (HANDOFF-02 §4.2). */
+export function docState(issues: IssueKind[], synced: boolean): DocState {
+  for (const k of SEVERITY) {
+    const n = issues.filter((i) => i === k).length;
+    if (n) return { kind: k, label: `${WORDS[k]}${n === 1 ? "" : "s"} (${n})` };
+  }
+  return synced ? { kind: "synced", label: "Synced" } : { kind: "notSynced", label: "Not synced" };
 }
 
 export const maskToken = (t: string, dots = 8) => (t ? "•".repeat(dots) + t.slice(-4) : "");

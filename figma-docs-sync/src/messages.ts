@@ -9,30 +9,34 @@ export type FileConfig = {
   repo: string;
   /** "" = the repo's default branch */
   branch: string;
+  /** "" = the repository root */
   docsFolder: string;
 };
 
+/** "docs" is only the onboarding default; an empty folder saved later means the repository root. */
 export const DEFAULT_FILE_CONFIG: FileConfig = { mode: "", owner: "", repo: "", branch: "", docsFolder: "docs" };
 
 /** Per user, this computer only (figma.clientStorage). */
 export type UserConfig = {
   /** fine-grained PAT; one per user, shared across files */
   token: string;
-  /** personal overrides for this file; "" = use the file value */
+  /** ISO date the token expires (from GitHub's response header); "" = unknown. Shared across files like the token. */
+  tokenExpires: string;
+  /** personal overrides for this file; "" = use the file value. repoOverride is "owner/repo". */
+  repoOverride: string;
   branchOverride: string;
   folderOverride: string;
   /** screen 19 was dismissed for this file */
   noticeDismissed: boolean;
-  /** the "Local mode" banner on Home was dismissed for this file */
-  localBannerDismissed: boolean;
 };
 
 export const DEFAULT_USER_CONFIG: UserConfig = {
   token: "",
+  tokenExpires: "",
+  repoOverride: "",
   branchOverride: "",
   folderOverride: "",
   noticeDismissed: false,
-  localBannerDismissed: false,
 };
 
 export type DocInfo = {
