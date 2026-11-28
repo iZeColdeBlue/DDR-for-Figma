@@ -1,4 +1,5 @@
-// Plugin UI (runs in the iframe, which has `fetch`). Screens from design/handover (HANDOFF.md),
+// Plugin UI (runs in the iframe, which has `fetch`). Screens from design/handover (HANDOFF.md); Home and
+// Settings from design/handover-02 (HANDOFF.md there wins where the two differ),
 // plus the network + sync side: GitHub client, diff, statuses, zip download. No Figma API access here.
 import { zipSync } from "fflate";
 import {
@@ -23,6 +24,7 @@ import {
   dialog,
   extLink,
   field,
+  frameLink,
   ghWindow,
   h,
   heading,
@@ -34,17 +36,35 @@ import {
   progressHeader,
   screen,
   secondaryBtn,
+  sectionHeading,
   setDisabled,
+  showMore,
+  statusLabel,
   statusWord,
   steps,
   tabs,
   tag,
+  type StatusKind,
 } from "./components";
-import { LINKS, archivedBanner, daysUntil, effective, errorBanner, expiryBanner, maskToken, parseRepoLink, repoLink, type BannerModel } from "./logic";
+import {
+  LINKS,
+  archivedBanner,
+  daysUntil,
+  docState,
+  effective,
+  errorBanner,
+  expiryBanner,
+  maskToken,
+  parseRepoLink,
+  repoLink,
+  savesTo,
+  type BannerModel,
+  type IssueKind,
+} from "./logic";
 
 type Route =
   | "loading" | "splash" | "choice" | "need" | "account" | "repo" | "token" | "connect" | "branch" | "saved"
-  | "home" | "settings" | "fileSetUp" | "override";
+  | "home" | "settings" | "fileSetUp";
 type TestState = "untested" | "testing" | "ok" | "error";
 
 const S = {
@@ -53,23 +73,34 @@ const S = {
   user: { ...DEFAULT_USER_CONFIG } as UserConfig,
   /** onboarding / "Change for everyone" draft; Back keeps it */
   draft: { link: "", token: "", folder: "docs", branch: "", branchSaved: false, branchGuide: "design-docs" },
-  /** Connect came from Settings ("Change for everyone"), so Back returns there */
-  fromSettings: false,
   test: "untested" as TestState,
   testBanners: [] as BannerModel[],
   linkError: "",
   tokenExpires: undefined as Date | undefined,
   /** last GitHub call with the token: true ok, false rejected, undefined unknown */
   tokenValid: undefined as boolean | undefined,
+  /** default branch of the effective repository (`defaultBranchOf`) */
   defaultBranch: "",
-  // 15 / Replace token
-  replaceToken: false,
+  defaultBranchOf: "",
+  // 15 and the Settings token card (24)
+  tokenEdit: false,
   newToken: "",
   tokenTest: "untested" as TestState,
   tokenBanner: null as BannerModel | null,
-  // overrides form
-  ovBranch: "",
-  ovFolder: "",
+  // Settings (23): autosaved "This file" fields, typed values until committed
+  set: { link: "", branch: "", folder: "", linkError: "" },
+  /** id of the field that shows "Saved" for ~2 s (Q4) */
+  saved: "",
+  fileBanners: [] as BannerModel[],
+  branchNew: false,
+  // Settings (25): personal overrides, saved with "Save overrides" (Q1)
+  ovOpen: false,
+  ov: { repo: "", branch: "", folder: "" },
+  ovError: "",
+  // home: expanded cards (memory only) and per-doc errors of the last sync
+  expanded: new Set<string>(),
+  syncErrors: new Map<string, BannerModel>(),
+  syncing: false,
   // home
   docs: [] as DocInfo[],
   built: [] as BuiltPayload[],
@@ -93,11 +124,25 @@ const send = (m: UIToMain) => parent.postMessage({ pluginMessage: m }, "*");
 // ---------- config helpers ----------
 const eff = () => effective(S.file, S.user);
 const isLocal = () => S.file.mode !== "github";
-const canSync = () => S.file.mode === "github" && !!(S.file.owner && S.file.repo && S.user.token);
+const canSync = () => S.file.mode === "github" && !!(eff().owner && eff().repo && S.user.token);
 const syncBranch = () => eff().branch || S.defaultBranch;
 const client = (o: { owner: string; repo: string; token: string; branch?: string }) =>
   new GitHubClient({ owner: o.owner, repo: o.repo, branch: o.branch ?? "", token: o.token.trim() });
-const fileClient = () => client({ owner: S.file.owner, repo: S.file.repo, token: S.user.token, branch: syncBranch() });
+const fileClient = () => client({ owner: eff().owner, repo: eff().repo, token: S.user.token, branch: syncBranch() });
+
+/** Keep the token's expiry with the token (clientStorage), so Settings can show it before any GitHub call. */
+function noteExpiry(d: Date | undefined) {
+  if (!d) return;
+  S.tokenExpires = d;
+  if (d.toISOString() !== S.user.tokenExpires) saveUser({ tokenExpires: d.toISOString() });
+}
+
+/** Screen-reader announcement that survives re-renders (the live region sits outside #app). */
+const live = document.body.appendChild(h("div", { class: "sr-only", role: "status", "aria-live": "polite" }));
+function announce(text: string) {
+  live.textContent = "";
+  setTimeout(() => (live.textContent = text), 50);
+}
 
 function saveFile(c: FileConfig) {
   S.file = c;
@@ -141,7 +186,6 @@ function useLocal() {
 }
 
 function startSetup() {
-  S.fromSettings = false;
   go("choice");
 }
 
@@ -161,6 +205,8 @@ const focusFirstTab = () => document.getElementById("tab-docs")?.focus();
 function render(): void {
   const focused = document.activeElement as HTMLInputElement | null;
   const focusId = focused?.id ?? "";
+  const FOCUSABLE = "button, a[href], input";
+  const focusIdx = focused && !focusId && app.contains(focused) ? [...app.querySelectorAll(FOCUSABLE)].indexOf(focused) : -1;
   const sel = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
   const view = VIEWS[S.route]();
   app.replaceChildren(view);
@@ -177,7 +223,7 @@ function render(): void {
       el.focus();
       if (sel && sel[0] !== null && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text input */ }
     }
-  }
+  } else if (focusIdx >= 0) app.querySelectorAll<HTMLElement>(FOCUSABLE)[focusIdx]?.focus();
 }
 
 const footerRow = (...btns: HTMLElement[]) => h("div", { class: "btn-row" }, ...btns);
@@ -193,17 +239,12 @@ function guardedPrimary(label: string, required: () => string[], onClick: () => 
 function onBannerAction(a: string) {
   if (a === "retry") return S.route === "home" ? refresh() : undefined;
   if (a === "replaceToken") {
-    // On Connect and screen 15 the token field is right there: go to it instead of the Replace token screen.
+    // On Connect and screen 15 the token field is right there: go to it instead of the Settings token card.
     const t = document.querySelector<HTMLInputElement>("#c-token, #fs-token");
-    return t ? (t.focus(), t.select()) : openReplaceToken();
+    return t ? (t.focus(), t.select()) : openTokenEdit();
   }
-  if (a === "openSettings") return go("settings");
-  if (a === "changeBranch") return S.route === "connect" ? openBranchGuide() : go("settings");
-  if (a === "dismissLocal") {
-    saveUser({ localBannerDismissed: true });
-    render();
-    document.getElementById("mark-btn")?.focus();
-  }
+  if (a === "openSettings") return openSettings();
+  if (a === "changeBranch") return S.route === "connect" ? openBranchGuide() : (openSettings(), document.getElementById("s-branch")?.focus());
   if (a === "setupGitHub") return startSetup();
 }
 
@@ -392,6 +433,7 @@ async function testConnection(): Promise<boolean> {
       return false;
     }
     S.defaultBranch = info.defaultBranch;
+    S.defaultBranchOf = `${parsed.owner}/${parsed.repo}`;
     S.tokenExpires = c.tokenExpires;
     S.tokenValid = true;
     const days = c.tokenExpires ? ` Token expires in ${daysUntil(c.tokenExpires)} days.` : "";
@@ -415,7 +457,7 @@ async function continueFromConnect() {
   if (S.test !== "ok" && !(await testConnection())) return;
   const parsed = parseRepoLink(S.draft.link)!;
   saveFile({ mode: "github", owner: parsed.owner, repo: parsed.repo, branch: S.draft.branch.trim(), docsFolder: normalizeFolder(S.draft.folder) || "docs" });
-  saveUser({ token: S.draft.token.trim() });
+  saveUser({ token: S.draft.token.trim(), tokenExpires: S.tokenExpires?.toISOString() ?? "" });
   go("saved");
 }
 
@@ -470,7 +512,7 @@ function vConnect() {
       ),
       ...S.testBanners.map((b) => banner(b, onBannerAction)),
     ],
-    footer: [footerRow(backBtn(() => go(S.fromSettings ? "settings" : "token")), cont.b)],
+    footer: [footerRow(backBtn(() => go("token")), cont.b)],
   });
 }
 
@@ -550,7 +592,7 @@ function vSaved() {
       ),
       banner({ kind: "info", title: "Nothing is final", body: "Change any of this later in Settings.", link: { label: "Open Settings", action: "openSettings" } }, (a) => {
         if (a === "openSettings") {
-          go("settings");
+          openSettings();
           startBuild("status");
         }
       }),
@@ -569,40 +611,56 @@ function vSaved() {
   });
 }
 
-// ---------- 13 / 17 home ----------
+// ---------- 20 / 21 / 22 home ----------
 function vHome() {
-  return h("div", { class: "screen" }, tabs("docs", switchTab), h("main", { class: "screen-body" }, ...homeBody()), h("footer", { class: "screen-footer" }, homeFooter()));
+  const empty = !S.docs.length && !orphans().length;
+  return h(
+    "div",
+    { class: "screen" },
+    tabs("docs", switchTab),
+    h("main", { class: "screen-body" }, ...homeBody(empty)),
+    h("footer", { class: "screen-footer home" + (empty ? " empty-footer" : "") }, ...homeFooter(empty)),
+  );
 }
 
 function switchTab(t: "docs" | "settings") {
+  if (t === "settings") resetSettingsDrafts();
   S.route = t === "docs" ? "home" : "settings";
   render();
   document.getElementById("tab-" + t)?.focus();
 }
 
-function homeBody(): Node[] {
+const orphans = () => (S.diff?.orphans ?? []).filter((o) => o.removed.length || o.conflicts.length);
+
+function markBtn(cls = "") {
+  const sel = S.selection;
+  const hint = sel ? (sel.docId ? `“${sel.name}” is a doc` : sel.markable ? `Selected: ${sel.name}` : `Can’t mark a ${sel.type.toLowerCase()}`) : "Select a frame to mark it";
+  // The hint is not drawn in round 2; it stays as the button's description for screen readers and as a tooltip.
+  return [
+    h(
+      "button",
+      { type: "button", id: "mark-btn", class: "btn btn-secondary " + cls, title: hint, "aria-describedby": "mark-hint", onclick: () => sel?.markable && !S.busy && send({ type: "mark" }) },
+      icon("plus", 16, 1.8),
+      "Mark as doc",
+    ),
+    h("span", { class: "sr-only", id: "mark-hint" }, hint),
+  ];
+}
+
+function homeBody(empty: boolean): Node[] {
   const out: Node[] = [];
-  const local = isLocal();
-  if (S.notice) out.push(banner({ ...S.notice, dismiss: "dismissNotice" }, (a) => (a === "dismissNotice" ? ((S.notice = null), render()) : onBannerAction(a))));
-  if (local) {
-    if (!S.user.localBannerDismissed)
-      out.push(banner({ kind: "info", title: "Local mode", body: "Docs are not synced. Download .zip saves all .md files to your Downloads folder.", dismiss: "dismissLocal" }, onBannerAction));
-  } else {
-    const e = eff();
+  out.push(h("div", { class: "list-head" }, heading(1, `Docs (${S.docs.length})`), inLink("Refresh", refresh)));
+  if (isLocal()) {
     out.push(
-      h(
-        "div",
-        { class: "card saves-to" },
-        h(
-          "div",
-          {},
-          h("span", { class: "label" }, "This file saves to"),
-          h("span", { class: "saves-repo" }, icon("book", 14, 1.7), `${S.file.owner}/${S.file.repo}`),
-          h("span", { class: "saves-sub" }, `${e.branch || S.defaultBranch || "default branch"} · ${e.docsFolder}/`),
-        ),
-        inLink("Settings", () => go("settings")),
+      banner(
+        { kind: "info", title: "No repository connected", body: "Docs are only saved locally, you have to download them.", link: { label: "Connect GitHub", action: "setupGitHub" } },
+        onBannerAction,
       ),
     );
+  } else {
+    const box = banner({ kind: "info", title: "This file saves to", body: savesTo(eff(), S.defaultBranch) }, onBannerAction);
+    box.classList.add("saves-to");
+    out.push(box);
     if (!S.user.token)
       out.push(banner({ kind: "info", title: "Add your token to sync", body: "Your token is personal and stays on this computer.", link: { label: "Add token", action: "replaceToken" } }, onBannerAction));
     if (S.remoteBanner) out.push(banner(S.remoteBanner, onBannerAction));
@@ -610,122 +668,119 @@ function homeBody(): Node[] {
     if (exp) out.push(banner(exp, onBannerAction));
     if (S.branchMissing) out.push(banner({ kind: "info", title: "Branch will be created", body: `${syncBranch()} does not exist yet. It is created on your first sync.` }, onBannerAction));
   }
-
-  const sel = S.selection;
-  const hint = sel ? (sel.docId ? `“${sel.name}” is a doc` : sel.markable ? `Selected: ${sel.name}` : `Can’t mark a ${sel.type.toLowerCase()}`) : "Select a frame to mark it";
-  out.push(
-    h(
-      "div",
-      { class: "mark-row" },
-      h(
-        "button",
-        {
-          type: "button",
-          id: "mark-btn",
-          class: "btn btn-inline",
-          "aria-describedby": "mark-hint",
-          onclick: () => sel?.markable && !S.busy && send({ type: "mark" }),
-        },
-        icon("plus", 16, 1.8),
-        "Mark as doc",
-      ),
-      h("div", { class: "small", id: "mark-hint" }, hint),
-    ),
-  );
-
-  out.push(
-    h(
-      "div",
-      { class: "list-head" },
-      h("h2", { class: "title3", style: "margin:0" }, `Docs (${S.docs.length})`),
-      local ? null : inLink("Refresh", refresh),
-    ),
-  );
+  if (S.notice) out.push(banner({ ...S.notice, dismiss: "dismissNotice" }, (a) => (a === "dismissNotice" ? ((S.notice = null), render()) : onBannerAction(a))));
   out.push(h("div", { class: S.busy ? "small" : "sr-only", role: "status" }, S.busy || ""));
-  if (!S.docs.length) out.push(h("p", { class: "lead" }, "No docs yet. Select a frame and choose Mark as doc."));
-  for (const d of S.docs) out.push(docCard(d));
-  for (const o of S.diff?.orphans ?? []) {
-    if (!o.removed.length && !o.conflicts.length) continue;
-    const card = h("div", { class: "card doc" }, h("div", { class: "doc-head" }, h("div", {}, h("div", { class: "doc-name" }, o.path.split("/").pop() ?? o.path)), statusWord("muted", "Missing")));
-    if (o.removed.length)
-      card.append(banner({ kind: "warning", title: "Frame is gone", body: `Its frame no longer exists. ${plural(o.removed.length, "file")} will be deleted on the next sync, after you confirm.` }, onBannerAction));
-    if (o.conflicts.length) card.append(banner({ kind: "warning", title: `${plural(o.conflicts.length, "file")} edited in GitHub`, body: "It will be kept." }, onBannerAction));
-    out.push(card);
+
+  if (empty) {
+    out.push(h("div", { class: "empty" }, h("p", { class: "empty-title" }, "No docs yet."), h("p", { class: "lead" }, "Select a frame and choose Mark as doc."), ...markBtn("btn-pad")));
+    return out;
   }
-  if (local) out.push(h("div", { class: "cta" }, h("span", {}, "Want automatic sync?"), inLink("Set up GitHub", startSetup)));
+  for (const d of S.docs) out.push(docCard(d));
+  for (const o of orphans()) {
+    const issues: Issue[] = [];
+    if (o.removed.length)
+      issues.push({ kind: "warning", banner: { kind: "warning", title: "Frame is gone", body: `Its frame no longer exists. ${plural(o.removed.length, "file")} will be deleted on the next sync, after you confirm.` } });
+    if (o.conflicts.length) issues.push({ kind: "warning", banner: { kind: "warning", title: `${plural(o.conflicts.length, "file")} edited in GitHub`, body: "It will be kept." } });
+    out.push(card("orphan-" + o.docId, o.path.split("/").pop() ?? o.path, frameLink("Frame no longer exists", "", null), issues, false));
+  }
   return out;
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-function docStatus(d: DocInfo): Node | null {
-  if (isLocal()) return S.built.some((b) => b.docId === d.docId) ? statusWord("done", "Done") : null;
-  const st: DocStatus | undefined = S.diff?.docs.find((x) => x.docId === d.docId)?.status;
-  if (st === "up to date") return statusWord("done", "Done");
-  if (st === "new") return statusWord("muted", "Not synced");
-  if (st === "changed") return statusWord("muted", "Changed");
-  if (st === "conflict") return statusWord("warn", "Conflict", "warning");
-  return null;
+type Issue = { kind: IssueKind; banner: BannerModel; onAction?: (a: string) => void };
+const STATE_KIND: Record<ReturnType<typeof docState>["kind"], StatusKind> = { synced: "success", notSynced: "info", warning: "warning", conflict: "warning", error: "error" };
+
+/** Doc card (HANDOFF-02 §3): name + status, frame link + Show more, then the issue banners when open. */
+function card(key: string, name: string, frame: HTMLElement, issues: Issue[], synced: boolean, extra: Node[] = []): HTMLElement {
+  const st = docState(issues.map((i) => i.kind), synced);
+  const id = key.replace(/[^A-Za-z0-9_-]/g, "-");
+  const open = S.expanded.has(key);
+  const toggle = issues.length
+    ? showMore(open, "d-" + id, () => {
+        if (open) S.expanded.delete(key);
+        else S.expanded.add(key);
+        render();
+      })
+    : null;
+  toggle?.setAttribute("id", "more-" + id);
+  return h(
+    "div",
+    { class: "card doc" },
+    h("div", { class: "doc-head" }, h("div", { class: "doc-name", id: "n-" + id }, name), statusLabel(STATE_KIND[st.kind], st.label)),
+    h("div", { class: "doc-row" }, frame, toggle),
+    open
+      ? h(
+          "div",
+          { class: "doc-details", id: "d-" + id, role: "group", "aria-labelledby": "n-" + id },
+          ...issues.map((i) => banner(i.banner, i.onAction ?? onBannerAction, { role: null })),
+        )
+      : null,
+    ...extra,
+  );
 }
 
 function docCard(d: DocInfo): Node {
-  const card = h(
-    "div",
-    { class: "card doc" },
-    h(
-      "div",
-      { class: "doc-head" },
-      h(
-        "div",
-        {},
-        h("button", { type: "button", class: "doc-name", title: "Show in Figma", onclick: () => send({ type: "focus", docId: d.docId }) }, d.relPath.split("/").pop() ?? d.relPath),
-        h("div", { class: "small" }, `Frame: ${d.page} / ${d.name}`),
-      ),
-      docStatus(d),
-    ),
-  );
-  if (d.duplicate)
-    card.append(
-      banner(
-        { kind: "warning", title: "Duplicate frame", body: "This frame has the same doc ID as another frame. Give it a new ID before syncing.", link: { label: "Assign new ID", action: "reId" } },
-        () => send({ type: "reId", docId: d.docId }),
-      ),
-    );
-  for (const w of S.built.find((b) => b.docId === d.docId)?.warnings ?? []) card.append(h("div", { class: "small" }, w));
+  const issues: Issue[] = [];
+  const err = S.syncErrors.get(d.docId);
+  if (err) issues.push({ kind: "error", banner: err });
   const dd = S.diff?.docs.find((x) => x.docId === d.docId);
-  if (dd?.status === "conflict") {
-    card.append(
-      banner(
-        {
-          kind: "warning",
-          title: `${plural(dd.conflicts.length, "file")} edited in GitHub`,
-          body: "It stays as it is. Sync will not overwrite your changes.",
-          link: { label: "Overwrite with Figma version", action: "overwrite" },
-        },
-        () => void confirmOverwrite(d, dd.conflicts),
-      ),
-    );
-  } else if (S.overwrite.has(d.docId)) {
-    card.append(banner({ kind: "info", title: "Will be overwritten", body: "Figma’s version replaces the GitHub edits on the next sync.", link: { label: "Undo", action: "undo" } }, () => {
-      S.overwrite.delete(d.docId);
-      recomputeDiff();
-      render();
-    }));
-  }
-  return card;
+  if (dd?.status === "conflict")
+    issues.push({
+      kind: "conflict",
+      banner: {
+        kind: "warning",
+        title: "Changed in both places",
+        body: "This doc changed in Figma and in GitHub since the last sync. Choose which version to keep on the next sync.",
+        link: { label: "Choose version", action: "chooseVersion" },
+      },
+      // shortcut: the choose-version flow isn't designed (Q8); this opens the round-1 "keep Figma's version" dialog.
+      onAction: () => void confirmOverwrite(d, dd.conflicts),
+    });
+  if (d.duplicate)
+    issues.push({
+      kind: "warning",
+      banner: { kind: "warning", title: "Duplicate frame", body: "This frame has the same doc ID as another frame. Give it a new ID before syncing.", link: { label: "Assign new ID", action: "reId" } },
+      onAction: () => send({ type: "reId", docId: d.docId }),
+    });
+  for (const w of S.built.find((b) => b.docId === d.docId)?.warnings ?? []) issues.push({ kind: "warning", banner: { kind: "warning", title: "Image skipped", body: w } });
+  const extra = S.overwrite.has(d.docId)
+    ? [
+        banner({ kind: "info", title: "Will be overwritten", body: "Figma’s version replaces the GitHub edits on the next sync.", link: { label: "Undo", action: "undo" } }, () => {
+          S.overwrite.delete(d.docId);
+          recomputeDiff();
+          render();
+        }),
+      ]
+    : [];
+  const where = `${d.page} / ${d.name}`;
+  const synced = !isLocal() && dd?.status === "up to date";
+  return card(d.docId, d.relPath.split("/").pop() ?? d.relPath, frameLink(`Frame: ${where}`, where, () => send({ type: "focus", docId: d.docId })), issues, synced, extra);
 }
 
-function homeFooter(): Node {
+function homeFooter(empty: boolean): Node[] {
   const busy = !!S.busy;
-  const zip = () => startBuild("zip");
-  if (isLocal())
-    return footerRow(secondaryBtn("Refresh", { onClick: refresh, iconBefore: "refresh", busy }), primaryBtn("Download .zip", { onClick: zip, iconAfter: "download", busy }));
-  return footerRow(secondaryBtn("Download .zip", { onClick: zip, iconBefore: "download", busy }), primaryBtn("Sync", { onClick: trySync, iconAfter: "refresh", busy, disabled: !canSync() }));
+  const none = !S.docs.length; // Q5: nothing to download or sync
+  const zipOpts = { onClick: () => startBuild("zip"), iconBefore: "download" as const, busy: busy && !S.syncing, disabled: none };
+  const syncLabel = S.syncing ? "Syncing…" : "Sync all";
+  const row = isLocal()
+    ? footerRow(primaryBtn("Download all .zip", zipOpts), secondaryBtn(syncLabel, { iconAfter: "refresh", disabled: true, title: "Connect a repository to sync" }))
+    : footerRow(secondaryBtn("Download all .zip", zipOpts), primaryBtn(syncLabel, { onClick: trySync, iconAfter: "refresh", busy, disabled: none || !canSync() }));
+  return empty ? [row] : [...markBtn(), row];
 }
 
-// ---------- 14 settings ----------
+// ---------- 23 / 24 / 25 settings ----------
+function openSettings() {
+  resetSettingsDrafts();
+  go("settings");
+}
+
+function resetSettingsDrafts() {
+  S.set = { link: repoLink(S.file.owner, S.file.repo), branch: S.file.branch, folder: S.file.docsFolder, linkError: "" };
+}
+
 function vSettings() {
-  return h("div", { class: "screen" }, tabs("settings", switchTab), h("main", { class: "screen-body" }, ...settingsBody()));
+  return h("div", { class: "screen" }, tabs("settings", switchTab), h("main", { class: "screen-body settings" }, ...settingsBody()));
 }
 
 function settingsBody(): Node[] {
@@ -737,118 +792,152 @@ function settingsBody(): Node[] {
       ),
       openSource(),
     ];
-  const tokenStatus =
-    S.tokenValid === true ? statusWord("done", "Valid") : S.tokenValid === false ? statusWord("warn", "Not accepted", "warning") : S.user.token ? null : statusWord("muted", "Missing");
-  return [
-    h("h2", { class: "label", style: "margin:0" }, "This file · shared"),
-    h(
-      "div",
-      { class: "card" },
-      kv("Repository", `${S.file.owner}/${S.file.repo}`),
-      kv("Branch", S.file.branch || S.defaultBranch || "default"),
-      kv("Docs folder", S.file.docsFolder + "/"),
-      h("div", {}, inlineBtn("Change for everyone", { iconBefore: "folder", onClick: changeForEveryone })),
-      h("div", { class: "small" }, "Saved in the Figma file. Everyone who opens it saves here."),
-    ),
-    h("h2", { class: "label", style: "margin:0" }, "On this computer · only you"),
-    h(
-      "div",
-      { class: "card" },
-      h("div", { class: "card-head" }, h("span", { class: "card-title" }, icon("key", 16, 1.7), h("h3", { class: "title3", style: "margin:0" }, "Default token")), tokenStatus),
-      kv("Token", maskToken(S.user.token, 12) || "not set"),
-      S.tokenExpires ? kv("Expires", `in ${daysUntil(S.tokenExpires)} days`) : null,
-      h("div", {}, inlineBtn("Replace token", { iconBefore: "key", onClick: openReplaceToken })),
-      h("div", { class: "small" }, "One token can cover several repositories. Add this repo to it on GitHub if it is missing."),
-    ),
-    h(
-      "div",
-      { class: "card" },
-      h("div", { class: "card-head" }, h("h3", { class: "title3", style: "margin:0" }, "Your overrides"), tag("Only you")),
-      kv("Branch", S.user.branchOverride || "not set"),
-      kv("Docs folder", S.user.folderOverride || "not set"),
-      h("div", {}, inlineBtn("Override for me", { iconBefore: "branch", onClick: openOverrides })),
-      h("div", { class: "small" }, "Save somewhere else without changing it for your team."),
-    ),
-    banner({ kind: "info", title: "Saved per file", body: "The repository is saved in the file. Your token and overrides stay on this computer." }, onBannerAction),
-    openSource(),
-  ];
+  return [fileSection(), tokenSection(), advancedSection(), openSource()];
 }
 
-/** Not in the design: credit line at the end of Settings, links the plugin's own code. */
-function openSource() {
-  return h("p", { class: "small" }, "This plugin is open source. Want to help? ", extLink("See the code on GitHub", LINKS.source, true));
+const savedMark = (id: string) => (S.saved === id ? h("span", { class: "saved", "aria-hidden": "true" }, icon("check", 14, 2), "Saved") : null);
+
+function flashSaved(id: string) {
+  S.saved = id;
+  announce("Saved");
+  setTimeout(() => {
+    if (S.saved !== id) return;
+    S.saved = "";
+    render();
+  }, 2000);
 }
 
-function changeForEveryone() {
-  S.draft = {
-    link: repoLink(S.file.owner, S.file.repo),
-    token: S.user.token,
-    folder: S.file.docsFolder,
-    branch: S.file.branch,
-    branchSaved: !!S.file.branch,
-    branchGuide: S.file.branch || "design-docs",
-  };
-  S.test = "untested";
-  S.testBanners = [];
-  S.linkError = "";
-  S.fromSettings = true;
-  go("connect");
+/** Blur re-renders after focus has moved on, so the new focus target is restored. */
+const renderSoon = () => setTimeout(render);
+
+function commitLink(v: string) {
+  const parsed = parseRepoLink(v);
+  S.set.link = v;
+  if (!parsed) {
+    // Required and must be a repo link: keep the last valid value, don't save.
+    const msg = "That doesn't look like a repository link. Use github.com/owner/name.";
+    if (S.set.linkError !== msg) ((S.set.linkError = msg), renderSoon());
+    return;
+  }
+  const shown = S.set.link !== repoLink(parsed.owner, parsed.repo) || !!S.set.linkError;
+  S.set.linkError = "";
+  S.set.link = repoLink(parsed.owner, parsed.repo);
+  if (parsed.owner === S.file.owner && parsed.repo === S.file.repo) return void (shown && renderSoon());
+  saveFile({ ...S.file, ...parsed });
+  afterFileChange("s-link");
 }
 
-function openOverrides() {
-  S.ovBranch = S.user.branchOverride;
-  S.ovFolder = S.user.folderOverride;
-  go("override");
+function commitBranch(v: string) {
+  if (v.trim() === S.file.branch) return;
+  S.set.branch = v.trim();
+  saveFile({ ...S.file, branch: v.trim() });
+  afterFileChange("s-branch");
 }
 
-/** Not in the design: the personal override form behind "Override for me" (14). */
-function vOverride() {
-  return screen({
-    bodyTop: true,
-    body: [
-      heading(2, "Your overrides"),
-      h("p", { class: "lead" }, "Save somewhere else without changing it for your team."),
-      field({ id: "ov-branch", label: "Branch", optional: true, value: S.ovBranch, placeholder: S.file.branch || S.defaultBranch || "main", onInput: (v) => (S.ovBranch = v) }),
-      field({ id: "ov-folder", label: "Docs folder", optional: true, value: S.ovFolder, placeholder: S.file.docsFolder, onInput: (v) => (S.ovFolder = v) }),
-    ],
-    footer: [
-      footerRow(
-        backBtn(() => go("settings")),
-        primaryBtn("Save", {
-          onClick: () => {
-            saveUser({ branchOverride: S.ovBranch.trim(), folderOverride: normalizeFolder(S.ovFolder) });
-            go("settings");
-            startBuild("status");
-          },
-        }),
-      ),
-    ],
-  });
+function commitFolder(v: string) {
+  const f = normalizeFolder(v); // "" = repository root
+  S.set.folder = f;
+  if (f === S.file.docsFolder) return void (v !== f && renderSoon());
+  saveFile({ ...S.file, docsFolder: f });
+  afterFileChange("s-folder");
 }
 
-// ---------- 15 file already set up / replace token ----------
-function openReplaceToken() {
-  S.replaceToken = S.route === "settings"; // where Skip / success return to
+function afterFileChange(id: string) {
+  flashSaved(id);
+  renderSoon();
+  void checkFileAccess();
+  startBuild("status");
+}
+
+/** Q3: the same check as Test connection, in the background, after a shared setting changed. Q2: a missing branch. */
+async function checkFileAccess(): Promise<void> {
+  S.fileBanners = [];
+  S.branchNew = false;
+  if (!S.user.token) return;
+  const { owner, repo, branch } = S.file;
+  const c = client({ owner, repo, token: S.user.token });
+  try {
+    const info = await c.checkRepo();
+    if (info.archived) S.fileBanners = [{ ...archivedBanner, link: { label: "Open GitHub", href: `https://github.com/${owner}/${repo}` } }];
+    if (branch && !(await c.branchExists(branch))) S.branchNew = true;
+    noteExpiry(c.tokenExpires);
+  } catch (e) {
+    if (e instanceof GitHubError && e.kind === "auth") S.tokenValid = false;
+    S.fileBanners = [errorBanner(e)];
+  }
+  if (S.route === "settings") render();
+}
+
+function fileSection(): Node {
+  return h(
+    "section",
+    { class: "section", "aria-labelledby": "sec-file" },
+    sectionHeading("This file", "Shared", "sec-file"),
+    h("p", { class: "lead section-lead" }, "Saved in the Figma file. Changes apply to everyone who opens it."),
+    field({ id: "s-link", label: "Repository link", required: true, value: S.set.link, error: S.set.linkError, after: savedMark("s-link"), onInput: (v) => (S.set.link = v), onCommit: commitLink }),
+    field({
+      id: "s-branch",
+      label: "Branch",
+      optional: true,
+      value: S.set.branch,
+      help: "Empty saves to the repository’s default branch.",
+      after: savedMark("s-branch"),
+      onInput: (v) => (S.set.branch = v),
+      onCommit: commitBranch,
+    }),
+    S.branchNew ? banner({ kind: "info", title: "Branch will be created", body: `${S.file.branch} does not exist yet. It is created on your first sync.` }, onBannerAction) : null,
+    field({
+      id: "s-folder",
+      label: "Folder",
+      optional: true,
+      value: S.set.folder,
+      help: "Empty saves straight into the repository, without a folder.",
+      after: savedMark("s-folder"),
+      onInput: (v) => (S.set.folder = v),
+      onCommit: commitFolder,
+    }),
+    ...S.fileBanners.map((b) => banner(b, onBannerAction)),
+  );
+}
+
+function openTokenEdit() {
+  if (S.route !== "settings") resetSettingsDrafts();
+  S.route = "settings";
+  S.tokenEdit = true;
   S.newToken = "";
   S.tokenTest = "untested";
   S.tokenBanner = null;
-  go("fileSetUp");
+  render();
+  document.getElementById("tok-new")?.focus();
 }
 
+function closeTokenEdit() {
+  S.tokenEdit = false;
+  S.newToken = "";
+  S.tokenBanner = null;
+  render();
+  document.getElementById("tok-replace")?.focus();
+}
+
+/** Test the new token against the effective repository; store it only if it works. */
 async function saveAndTestToken() {
   S.tokenTest = "testing";
   S.tokenBanner = null;
   render();
-  const c = client({ owner: S.file.owner, repo: S.file.repo, token: S.newToken });
+  const c = client({ owner: eff().owner, repo: eff().repo, token: S.newToken });
   try {
     const info = await c.checkRepo();
     S.defaultBranch = info.defaultBranch;
+    S.defaultBranchOf = `${eff().owner}/${eff().repo}`;
     S.tokenExpires = c.tokenExpires;
     S.tokenValid = true;
-    saveUser({ token: S.newToken.trim() });
-    S.notice = { kind: "success", title: "Token saved", body: "Stored on this computer only." };
+    saveUser({ token: S.newToken.trim(), tokenExpires: c.tokenExpires?.toISOString() ?? "" });
     S.tokenTest = "ok";
-    go(S.replaceToken ? "settings" : "home");
+    announce("Token saved");
+    if (S.route === "fileSetUp") {
+      S.notice = { kind: "success", title: "Token saved", body: "Stored on this computer only." };
+      go("home");
+    } else closeTokenEdit();
     startBuild("status");
   } catch (e) {
     S.tokenTest = "error";
@@ -857,6 +946,138 @@ async function saveAndTestToken() {
   }
 }
 
+function tokenSection(): Node {
+  const t = S.user.token;
+  const editing = S.tokenEdit || !t;
+  const exp = S.tokenExpires;
+  const days = exp ? daysUntil(exp) : undefined;
+  const status =
+    S.tokenValid === false
+      ? statusLabel("error", "Not accepted")
+      : days !== undefined && days <= 7
+        ? statusLabel("warning", days === 0 ? "Expired" : "Expires soon")
+        : t && S.tokenValid
+          ? statusLabel("success", "Valid")
+          : null;
+  const testing = S.tokenTest === "testing";
+  const how = extLink("How do I create a token?", LINKS.guideToken, true);
+  const body: Node[] = [];
+  if (editing) {
+    const test = primaryBtn(testing ? "Testing…" : "Test token", { md: true, busy: testing, disabled: !S.newToken.trim(), onClick: () => void saveAndTestToken() });
+    body.push(
+      field({
+        id: "tok-new",
+        label: "New fine-grained token",
+        type: "password",
+        required: true,
+        value: S.newToken,
+        placeholder: "github_pat_…",
+        help: `Needs Contents: Read and write on ${eff().owner}/${eff().repo}.`,
+        onInput: (v) => ((S.newToken = v), setDisabled(test, !v.trim())),
+      }),
+      h("div", { class: "token-row" }, how, h("div", { class: "btn-row" }, t ? secondaryBtn("Cancel", { md: true, onClick: closeTokenEdit }) : null, test)),
+    );
+    if (S.tokenBanner) body.push(banner(S.tokenBanner, onBannerAction));
+  } else {
+    const last = t.slice(-4);
+    body.push(
+      h("div", { class: "token-mask", role: "img", "aria-label": `Token ending in ${last}` }, h("span", { class: "dots", "aria-hidden": "true" }, "•".repeat(80)), h("span", { class: "last", "aria-hidden": "true" }, last)),
+      h("div", { class: "token-row" }, how, secondaryBtn("Replace token", { id: "tok-replace", md: true, iconBefore: "key", onClick: openTokenEdit })),
+    );
+    if (S.tokenValid === false) body.push(banner(errorBanner(new GitHubError("", "auth")), onBannerAction));
+    else {
+      const eb = expiryBanner(exp);
+      if (eb) body.push(banner({ ...eb, link: { label: "Replace token", action: "replaceToken" } }, onBannerAction));
+    }
+  }
+  const cardEl = h(
+    "div",
+    { class: "card token-card" },
+    h("div", { class: "token-row" }, h("span", { class: "small" }, days !== undefined ? `Expires in ${days} days` : ""), status),
+    ...body,
+  );
+  if (editing && t) cardEl.onkeydown = (e: KeyboardEvent) => e.key === "Escape" && (e.preventDefault(), closeTokenEdit());
+  return h("section", { class: "section", "aria-labelledby": "sec-token" }, sectionHeading("Access token", "Only you", "sec-token"), cardEl);
+}
+
+const ovSaved = () => ({ repo: S.user.repoOverride, branch: S.user.branchOverride, folder: S.user.folderOverride });
+const ovDirty = () => {
+  const a = ovSaved();
+  return S.ov.repo.trim() !== a.repo || S.ov.branch.trim() !== a.branch || normalizeFolder(S.ov.folder) !== a.folder;
+};
+
+function toggleOverrides() {
+  S.ovOpen = !S.ovOpen;
+  if (S.ovOpen) {
+    S.ov = ovSaved();
+    S.ovError = "";
+  }
+  render();
+}
+
+function saveOverrides() {
+  const repo = S.ov.repo.trim();
+  const parsed = repo ? parseRepoLink(repo) : null;
+  if (repo && !parsed) {
+    S.ovError = "That doesn't look like a repository link. Use github.com/owner/name.";
+    render();
+    document.getElementById("ov-repo")?.focus();
+    return;
+  }
+  S.ovError = "";
+  S.ov = { repo: parsed ? `${parsed.owner}/${parsed.repo}` : "", branch: S.ov.branch.trim(), folder: normalizeFolder(S.ov.folder) };
+  saveUser({ repoOverride: S.ov.repo, branchOverride: S.ov.branch, folderOverride: S.ov.folder });
+  flashSaved("ov-save");
+  render();
+  startBuild("status");
+}
+
+function advancedSection(): Node {
+  const panel: Node[] = [];
+  if (S.ovOpen) {
+    const save = primaryBtn("Save overrides", { id: "ov-save", md: true, disabled: !ovDirty(), onClick: saveOverrides });
+    const changed = (k: "repo" | "branch" | "folder") => (v: string) => ((S.ov[k] = v), setDisabled(save, !ovDirty()));
+    const fromFile = (v: string) => `${v} (from file)`;
+    panel.push(
+      h(
+        "div",
+        { class: "disclosure-panel", id: "ov-panel" },
+        h(
+          "p",
+          { class: "lead" },
+          "Overrides replace the file settings for you only. You save to your own repository, branch or folder, and your team keeps saving to the file settings. Leave a field empty to use the file setting.",
+        ),
+        field({ id: "ov-repo", label: "Repository link", optional: true, value: S.ov.repo, error: S.ovError, placeholder: fromFile(`${S.file.owner}/${S.file.repo}`), onInput: changed("repo") }),
+        field({ id: "ov-branch", label: "Branch", optional: true, value: S.ov.branch, placeholder: fromFile(S.file.branch || S.defaultBranch || "default branch"), onInput: changed("branch") }),
+        field({ id: "ov-folder", label: "Folder", optional: true, value: S.ov.folder, placeholder: fromFile(S.file.docsFolder || "repository root"), onInput: changed("folder") }),
+        h("div", { class: "token-row" }, h("span", {}, savedMark("ov-save")), save),
+      ),
+    );
+  }
+  return h(
+    "section",
+    { class: "section adv", "aria-labelledby": "sec-adv" },
+    sectionHeading("Advanced", "Only you", "sec-adv"),
+    h(
+      "div",
+      { class: "disclosure" },
+      h(
+        "button",
+        { type: "button", id: "ov-toggle", class: "disclosure-row", "aria-expanded": String(S.ovOpen), "aria-controls": "ov-panel", onclick: toggleOverrides },
+        "Personal overrides",
+        icon(S.ovOpen ? "chevronUp" : "chevronDown", 16, 1.8),
+      ),
+      ...panel,
+    ),
+  );
+}
+
+/** End of the Settings page; the link goes to the plugin's own code (LINKS.source). */
+function openSource() {
+  return h("div", { class: "oss" }, icon("github", 16, 1.7), h("span", { class: "small" }, "This plugin is open source. Want to help?"), extLink("View on GitHub", LINKS.source, true));
+}
+
+// ---------- 15 file already set up ----------
 function vFileSetUp() {
   const testing = S.tokenTest === "testing";
   const p = guardedPrimary("Save and test token", () => [S.newToken], () => void saveAndTestToken(), { busy: testing });
@@ -875,7 +1096,7 @@ function vFileSetUp() {
         h("div", { class: "card-head" }, h("span", { class: "label" }, "Saved in this file"), tag("Shared")),
         kv("Repository", repo),
         kv("Branch", S.file.branch || "default"),
-        kv("Docs folder", S.file.docsFolder + "/"),
+        kv("Folder", S.file.docsFolder ? S.file.docsFolder + "/" : "/"),
       ),
       h("div", { class: "card-head" }, h("span", { class: "label" }, "Your token"), S.user.token ? statusWord("done", "On this computer") : statusWord("muted", "Not on this computer")),
       field({
@@ -900,8 +1121,8 @@ function vFileSetUp() {
       { class: "screen-footer" },
       footerRow(
         backBtn(() => {
-          go(S.replaceToken ? "settings" : "home");
-          if (!S.replaceToken) startBuild("status");
+          go("home");
+          startBuild("status");
         }, "Skip for now"),
         p.b,
       ),
@@ -923,7 +1144,6 @@ const VIEWS: Record<Route, () => Node> = {
   home: vHome,
   settings: vSettings,
   fileSetUp: vFileSetUp,
-  override: vOverride,
 };
 
 // ---------- sync side ----------
@@ -963,11 +1183,14 @@ async function fetchRemote(): Promise<void> {
   S.remoteBanner = null;
   S.branchMissing = false;
   if (!canSync()) return;
+  const { owner, repo } = eff();
   try {
-    if (!S.defaultBranch) {
-      const info = await client({ owner: S.file.owner, repo: S.file.repo, token: S.user.token }).checkRepo({ write: false });
+    if (!S.defaultBranch || S.defaultBranchOf !== `${owner}/${repo}`) {
+      S.defaultBranch = "";
+      const info = await client({ owner, repo, token: S.user.token }).checkRepo({ write: false });
       S.defaultBranch = info.defaultBranch;
-      if (info.archived) S.remoteBanner = { ...archivedBanner, link: { label: "Open GitHub", href: `https://github.com/${S.file.owner}/${S.file.repo}` } };
+      S.defaultBranchOf = `${owner}/${repo}`;
+      if (info.archived) S.remoteBanner = { ...archivedBanner, link: { label: "Open GitHub", href: `https://github.com/${owner}/${repo}` } };
     }
     const c = fileClient();
     if (eff().branch && !(await c.branchExists(eff().branch))) {
@@ -975,7 +1198,7 @@ async function fetchRemote(): Promise<void> {
     } else {
       S.remote = await loadRemoteState(c, eff().docsFolder);
     }
-    S.tokenExpires = c.tokenExpires ?? S.tokenExpires;
+    noteExpiry(c.tokenExpires);
     S.tokenValid = true;
   } catch (e) {
     if (e instanceof GitHubError && e.kind === "auth") S.tokenValid = false;
@@ -986,6 +1209,7 @@ async function fetchRemote(): Promise<void> {
 function startBuild(why: "status" | "sync" | "zip"): void {
   if (S.busy) return;
   pending = why;
+  S.syncing = why === "sync";
   S.busy = why === "zip" ? "Preparing zip…" : "Converting docs…";
   if (why !== "status") S.notice = null;
   render();
@@ -1016,6 +1240,7 @@ async function onBuilt(docs: BuiltPayload[], fileKey: string | undefined): Promi
     S.notice = errorBanner(e);
   } finally {
     S.busy = "";
+    S.syncing = false;
     render();
   }
 }
@@ -1036,6 +1261,7 @@ async function doSync(): Promise<void> {
   };
   const c = fileClient();
   const folder = eff().docsFolder;
+  S.syncErrors.clear();
   try {
     if (eff().branch && !(await c.branchExists(eff().branch))) {
       progress("Creating branch…");
@@ -1066,6 +1292,9 @@ async function doSync(): Promise<void> {
     }
   } catch (e) {
     S.notice = errorBanner(e);
+    // One commit for all docs, so a failure hits every doc that had something to write.
+    const pendingIds = S.diff ? S.diff.docs.filter((d) => d.status === "new" || d.status === "changed").map((d) => d.docId) : docs.map((d) => d.docId);
+    for (const id of pendingIds) S.syncErrors.set(id, S.notice);
   }
   progress("Refreshing status…");
   await fetchRemote();
@@ -1142,6 +1371,8 @@ window.onmessage = (ev: MessageEvent) => {
       S.file = { ...DEFAULT_FILE_CONFIG, ...m.file };
       S.user = { ...DEFAULT_USER_CONFIG, ...m.user };
       S.fileId = m.fileId;
+      S.tokenExpires = S.user.tokenExpires ? new Date(S.user.tokenExpires) : undefined;
+      resetSettingsDrafts();
       return entryCheck();
     case "docs": {
       S.docs = m.docs;
@@ -1168,6 +1399,7 @@ window.onmessage = (ev: MessageEvent) => {
     case "error":
       if (m.build) {
         S.busy = "";
+        S.syncing = false;
         pending = null;
       }
       S.notice = { kind: "error", title: "Something went wrong", body: m.message };

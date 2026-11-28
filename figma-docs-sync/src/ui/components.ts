@@ -35,7 +35,20 @@ const PATHS = {
   key: "M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4",
   folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
   close: "M18 6 6 18M6 6l12 12",
+  chevronDown: "m6 9 6 6 6-6",
+  check: "M20 6 9 17l-5-5",
+  chevronUp: "m6 15 6-6 6 6",
+  github:
+    "M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21",
 } as const;
+/** Filled status shapes (status colours spec): shape in currentColor, glyph in --on-accent. */
+const STATUS_SVG = {
+  success: '<circle cx="12" cy="12" r="11" class="shape"/><path d="M7 12.5l3.2 3.2L17 9" class="glyph" stroke-linejoin="round"/>',
+  info: '<circle cx="12" cy="12" r="11" class="shape"/><path d="M12 11v5.5M12 7.5h.01" class="glyph"/>',
+  warning: '<path d="M12 2.5 22.2 20.5H1.8z" class="shape" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 9.5v5M12 17.5h.01" class="glyph"/>',
+  error: '<polygon points="8,1.5 16,1.5 22.5,8 22.5,16 16,22.5 8,22.5 1.5,16 1.5,8" class="shape" stroke-width="1" stroke-linejoin="round"/><path d="M9 9l6 6M15 9l-6 6" class="glyph"/>',
+} as const;
+export type StatusKind = keyof typeof STATUS_SVG;
 export type IconName = keyof typeof PATHS | "done" | "missing";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -59,14 +72,16 @@ export function icon(name: IconName, size = 16, stroke = 1.8, extraClass = ""): 
 }
 
 // ---------- buttons ----------
-type BtnOpts = { onClick?: () => void; disabled?: boolean; busy?: boolean; id?: string; iconBefore?: IconName; iconAfter?: IconName };
+/** `md`: 36px instead of the 44px footer size. `title`: tooltip, e.g. why it is disabled. */
+type BtnOpts = { onClick?: () => void; disabled?: boolean; busy?: boolean; id?: string; iconBefore?: IconName; iconAfter?: IconName; md?: boolean; title?: string };
 function button(cls: string, label: string, o: BtnOpts = {}): HTMLButtonElement {
   const b = h(
     "button",
     {
       type: "button",
-      class: `btn ${cls}`,
+      class: `btn ${cls}${o.md ? " btn-md" : ""}`,
       id: o.id,
+      title: o.title,
       // Disabled = aria-disabled + out of the tab order (HANDOFF §2), not the native attribute.
       "aria-disabled": o.disabled ? "true" : undefined,
       tabindex: o.disabled ? "-1" : undefined,
@@ -74,7 +89,7 @@ function button(cls: string, label: string, o: BtnOpts = {}): HTMLButtonElement 
     },
     o.iconBefore ? icon(o.iconBefore, 16, 1.8, o.busy && o.iconBefore === "refresh" ? "spin" : "") : null,
     label,
-    o.iconAfter ? icon(o.iconAfter, 16, 2) : null,
+    o.iconAfter ? icon(o.iconAfter, 16, 2, o.busy && o.iconAfter === "refresh" ? "spin" : "") : null,
   );
   b.onclick = () => {
     if (b.getAttribute("aria-disabled") === "true" || b.getAttribute("aria-busy") === "true") return;
@@ -116,7 +131,11 @@ export type FieldOpts = {
   optional?: boolean;
   help?: Child;
   error?: string;
+  /** shown after the label, e.g. the autosave "Saved" tick (decorative; announce separately) */
+  after?: Child;
   onInput?: (v: string) => void;
+  /** autosave: called on blur and on Enter */
+  onCommit?: (v: string) => void;
 };
 export function field(o: FieldOpts): HTMLDivElement {
   const helpId = o.help ? o.id + "-help" : undefined;
@@ -134,6 +153,10 @@ export function field(o: FieldOpts): HTMLDivElement {
     spellcheck: "false",
   });
   input.oninput = () => o.onInput?.(input.value);
+  if (o.onCommit) {
+    input.onblur = () => o.onCommit!(input.value);
+    input.onkeydown = (e: KeyboardEvent) => e.key === "Enter" && (e.preventDefault(), o.onCommit!(input.value));
+  }
   return h(
     "div",
     { class: "field" },
@@ -143,17 +166,19 @@ export function field(o: FieldOpts): HTMLDivElement {
       o.label,
       o.required ? h("span", { class: "req", "aria-hidden": "true" }, "*") : null,
       o.optional && !o.required ? h("span", { class: "opt" }, "(optional)") : null,
+      o.after ?? null,
     ),
     input,
-    o.error ? h("div", { class: "field-error", id: errId }, icon("error", 14, 2), o.error) : null,
+    o.error ? h("div", { class: "field-error", id: errId, role: "alert" }, icon("error", 14, 2), o.error) : null,
     o.help ? h("div", { class: "help", id: helpId }, o.help) : null,
   );
 }
 
 // ---------- banner ----------
 const BANNER_ICON = { success: "success", info: "info", warning: "warning", error: "error" } as const;
-export function banner(m: BannerModel, onAction: (action: string) => void, opts: { id?: string; titleId?: string } = {}): HTMLDivElement {
-  const role = m.kind === "success" || m.kind === "info" ? "status" : "alert";
+/** `role: null`: no live role (banners the user opens themselves inside a details group). */
+export function banner(m: BannerModel, onAction: (action: string) => void, opts: { id?: string; titleId?: string; role?: null } = {}): HTMLDivElement {
+  const role = opts.role === null ? undefined : m.kind === "success" || m.kind === "info" ? "status" : "alert";
   return h(
     "div",
     { class: `banner ${m.kind}`, role, id: opts.id },
@@ -245,6 +270,39 @@ export function heading(level: 1 | 2, text: string, optional = false): HTMLHeadi
     optional ? h("span", { class: "h-opt" }, "(optional)") : null,
   );
 }
+
+// ---------- round 2: section heading, status label, frame link, show more ----------
+/** `### Title` as h2 with a scope tag on the right ("Shared", "Only you"). */
+export const sectionHeading = (text: string, scope: string, id?: string) =>
+  h("div", { class: "section-head" }, h("h2", { class: "h2", id }, h("span", { class: "marker", "aria-hidden": "true" }, "### "), text), tag(scope));
+
+export function statusIcon(kind: StatusKind, size = 16): SVGSVGElement {
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": "true", class: "icon status-icon" })) svg.setAttribute(k, String(v));
+  svg.innerHTML = STATUS_SVG[kind];
+  return svg;
+}
+/** Icon shape + word + colour, never colour alone. */
+export const statusLabel = (kind: StatusKind, text: string) => h("span", { class: "status-label " + kind }, statusIcon(kind), h("span", {}, text));
+
+/** Jumps to the frame on the canvas (leaves the plugin UI, so it gets the ↗ arrow). Truncates on one line. */
+export function frameLink(text: string, name: string, onClick: (() => void) | null): HTMLElement {
+  if (!onClick) return h("span", { class: "frame-link gone", title: text }, h("span", { class: "frame-t" }, text));
+  return h(
+    "button",
+    { type: "button", class: "frame-link", title: text, "aria-label": `Go to frame ${name} on the canvas`, onclick: onClick },
+    h("span", { class: "frame-t" }, text),
+    icon("external", 13, 1.8),
+  );
+}
+
+export const showMore = (open: boolean, controls: string, onClick: () => void) =>
+  h(
+    "button",
+    { type: "button", class: "show-more", "aria-expanded": String(open), "aria-controls": controls, onclick: onClick },
+    open ? "Show less" : "Show more",
+    icon(open ? "chevronUp" : "chevronDown", 14, 2),
+  );
 
 // ---------- status word ----------
 export function statusWord(kind: "done" | "missing" | "warn" | "muted", text: string, iconName?: IconName): HTMLSpanElement {

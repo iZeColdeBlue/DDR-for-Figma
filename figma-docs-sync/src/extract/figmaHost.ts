@@ -11,6 +11,7 @@ const KEY = {
   fileConfig: "fds.config",
   fileId: "fds.fileId",
   token: "fds.token",
+  tokenExpires: "fds.tokenExpires",
   user: (fileId: string) => `fds.user:${fileId}`,
   legacySettings: "fds.settings", // pre-split: everything incl. token in clientStorage
 } as const;
@@ -53,7 +54,8 @@ export const host = {
       if (!token && legacy.token) await figma.clientStorage.setAsync(KEY.token, (token = legacy.token));
     }
     const per = (await figma.clientStorage.getAsync(KEY.user(this.fileId()))) as Partial<UserConfig> | undefined;
-    return { file, user: { ...DEFAULT_USER_CONFIG, ...(per ?? {}), token }, fileId: this.fileId() };
+    const tokenExpires = ((await figma.clientStorage.getAsync(KEY.tokenExpires)) as string | undefined) ?? "";
+    return { file, user: { ...DEFAULT_USER_CONFIG, ...(per ?? {}), token, tokenExpires }, fileId: this.fileId() };
   },
   /**
    * One-time migration of the old repo settings into this file. Call only once the file is known to have
@@ -74,8 +76,9 @@ export const host = {
     figma.root.setPluginData(KEY.fileConfig, JSON.stringify({ mode, owner, repo, branch, docsFolder }));
   },
   async saveUserConfig(c: UserConfig): Promise<void> {
-    const { token, ...perFile } = c;
+    const { token, tokenExpires, ...perFile } = c;
     await figma.clientStorage.setAsync(KEY.token, token);
+    await figma.clientStorage.setAsync(KEY.tokenExpires, tokenExpires);
     await figma.clientStorage.setAsync(KEY.user(this.fileId()), perFile);
   },
 

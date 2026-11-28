@@ -65,7 +65,7 @@ window.addEventListener("message", async (e) => {
   if (m.type === "init") {
     const file = load(fileKey, { mode: "", owner: "", repo: "", branch: "", docsFolder: "docs" });
     const u = load(userKey, {});
-    toUI({ type: "config", fileId: localStorage.getItem("fds-harness:fileId") || (localStorage.setItem("fds-harness:fileId", "file-" + Math.random().toString(36).slice(2)), localStorage.getItem("fds-harness:fileId")), file, user: { token: load("fds-harness:token:" + user, ""), branchOverride: "", folderOverride: "", noticeDismissed: false, localBannerDismissed: false, ...u } });
+    toUI({ type: "config", fileId: localStorage.getItem("fds-harness:fileId") || (localStorage.setItem("fds-harness:fileId", "file-" + Math.random().toString(36).slice(2)), localStorage.getItem("fds-harness:fileId")), file, user: { token: load("fds-harness:token:" + user, ""), tokenExpires: "", repoOverride: "", branchOverride: "", folderOverride: "", noticeDismissed: false, ...u } });
     toUI({ type: "docs", docs: pub(), fileKey: "FILEKEY1234" });
     toUI({ type: "selection", selection });
   } else if (m.type === "saveFileConfig") localStorage.setItem(fileKey, JSON.stringify(m.config));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_FILE_CONFIG, DEFAULT_USER_CONFIG } from "../src/messages";
 import { GitHubClient, GitHubError, BranchMovedError } from "../src/sync/github";
-import { effective, errorBanner, expiryBanner, maskToken, parseRepoLink } from "../src/ui/logic";
+import { docState, effective, errorBanner, savesTo, expiryBanner, maskToken, parseRepoLink } from "../src/ui/logic";
 import { FakeGitHub } from "./helpers/fakeGitHub";
 
 describe("parseRepoLink", () => {
@@ -17,11 +17,31 @@ describe("parseRepoLink", () => {
 
 describe("effective config", () => {
   const file = { ...DEFAULT_FILE_CONFIG, mode: "github" as const, branch: "design", docsFolder: "docs" };
+  const f2 = { ...file, owner: "acme", repo: "docs" };
   it("uses the file values when there is no override", () => {
-    expect(effective(file, DEFAULT_USER_CONFIG)).toEqual({ branch: "design", docsFolder: "docs" });
+    expect(effective(f2, DEFAULT_USER_CONFIG)).toEqual({ owner: "acme", repo: "docs", branch: "design", docsFolder: "docs", overridden: false });
   });
-  it("personal overrides win and folders are normalised", () => {
-    expect(effective(file, { ...DEFAULT_USER_CONFIG, branchOverride: "mine", folderOverride: "/team-a/x/" })).toEqual({ branch: "mine", docsFolder: "team-a/x" });
+  it("personal overrides win (repository too) and folders are normalised", () => {
+    expect(effective(f2, { ...DEFAULT_USER_CONFIG, repoOverride: "me/drafts", branchOverride: "mine", folderOverride: "/team-a/x/" })).toEqual({
+      owner: "me", repo: "drafts", branch: "mine", docsFolder: "team-a/x", overridden: true,
+    });
+  });
+  it("an empty folder is the repository root and is left out of the short form", () => {
+    const e = effective({ ...f2, branch: "", docsFolder: "" }, DEFAULT_USER_CONFIG);
+    expect(e.docsFolder).toBe("");
+    expect(savesTo(e, "main")).toBe("acme/docs · main");
+    expect(savesTo(e, "")).toBe("acme/docs");
+    expect(savesTo(effective(f2, { ...DEFAULT_USER_CONFIG, branchOverride: "x" }), "")).toBe("acme/docs · x · docs/ (your override)");
+  });
+});
+
+describe("doc state", () => {
+  it("shows the most severe issue with a singular/plural count", () => {
+    expect(docState([], true)).toEqual({ kind: "synced", label: "Synced" });
+    expect(docState([], false)).toEqual({ kind: "notSynced", label: "Not synced" });
+    expect(docState(["warning", "conflict"], true)).toEqual({ kind: "conflict", label: "Conflict (1)" });
+    expect(docState(["warning", "error", "error"], false)).toEqual({ kind: "error", label: "Errors (2)" });
+    expect(docState(["warning", "warning", "warning"], false).label).toBe("Warnings (3)");
   });
 });
 
