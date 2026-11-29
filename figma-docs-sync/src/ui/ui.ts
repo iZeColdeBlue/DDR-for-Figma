@@ -3,9 +3,13 @@
 // plus the network + sync side: GitHub client, diff, statuses, zip download. No Figma API access here.
 import { zipSync } from "fflate";
 import {
+  DEFAULT_COMPANION_PREFS,
   DEFAULT_FILE_CONFIG,
   DEFAULT_USER_CONFIG,
   type BuiltPayload,
+  type CompanionPrefs,
+  type QuickNote,
+  type SelectionCounts,
   type DocInfo,
   type FileConfig,
   type MainToUI,
@@ -14,6 +18,8 @@ import {
   type UserConfig,
 } from "../messages";
 import { normalizeFolder } from "../paths";
+import { uuid } from "../uuid";
+import { ANNOTATION_COLORS } from "../companion/colors";
 import { computeDiff, type DiffResult, type DocStatus } from "../sync/diff";
 import { GitHubClient, GitHubError } from "../sync/github";
 import { emptyManifest } from "../sync/manifest";
@@ -21,6 +27,13 @@ import { loadRemoteState, runSync, type RemoteState, type SyncDoc } from "../syn
 import {
   banner,
   code,
+  collapsibleCard,
+  colorPicker,
+  listHeading,
+  noteCard,
+  switchCtl,
+  textArea,
+  type Tab,
   dialog,
   extLink,
   field,
@@ -55,6 +68,7 @@ import {
   errorBanner,
   expiryBanner,
   maskToken,
+  noteTime,
   parseRepoLink,
   repoLink,
   savesTo,
@@ -64,7 +78,7 @@ import {
 
 type Route =
   | "loading" | "splash" | "choice" | "need" | "account" | "repo" | "token" | "connect" | "branch" | "saved"
-  | "home" | "settings" | "fileSetUp";
+  | "home" | "companion" | "settings" | "fileSetUp";
 type TestState = "untested" | "testing" | "ok" | "error";
 
 const S = {
@@ -114,6 +128,18 @@ const S = {
   overwrite: new Set<string>(),
   fileKey: undefined as string | undefined,
   fileId: "",
+  // Companion (handoff 03)
+  prefs: { ...DEFAULT_COMPANION_PREFS } as CompanionPrefs,
+  notes: [] as QuickNote[],
+  noteDraft: "",
+  ann: { title: "", text: "", color: ANNOTATION_COLORS[0].name },
+  /** the Annotation card's own Create is waiting for main, so its fields clear on success */
+  annPending: false,
+  counts: { objects: 0, frames: 0 } as SelectionCounts,
+  /** the note whose "Add as annotation" is waiting for main */
+  notePending: "",
+  /** Q-F2: "already connected" note under Connect */
+  flowNote: "",
 };
 let pending: null | "status" | "sync" | "zip" = null;
 let focusHeading = false;
@@ -623,9 +649,9 @@ function vHome() {
   );
 }
 
-function switchTab(t: "docs" | "settings") {
+function switchTab(t: Tab) {
   if (t === "settings") resetSettingsDrafts();
-  S.route = t === "docs" ? "home" : "settings";
+  S.route = t === "docs" ? "home" : t;
   render();
   document.getElementById("tab-" + t)?.focus();
 }
@@ -769,6 +795,184 @@ function homeFooter(empty: boolean): Node[] {
   return empty ? [row] : [...markBtn(), row];
 }
 
+// ---------- 30–35 companion (handoff 03) ----------
+const isOpen = (key: string) => !S.prefs.closed.includes(key);
+function toggleOpen(key: string) {
+  S.prefs = { ...S.prefs, closed: isOpen(key) ? [...S.prefs.closed, key] : S.prefs.closed.filter((k) => k !== key) };
+  send({ type: "savePrefs", prefs: S.prefs });
+  render();
+}
+
+function vCompanion() {
+  return h(
+    "div",
+    { class: "screen" },
+    tabs("companion", switchTab),
+    h(
+      "main",
+      { class: "screen-body" },
+      heading(1, "Companion"),
+      S.notice ? banner({ ...S.notice, dismiss: "dismissNotice" }, (a) => (a === "dismissNotice" ? ((S.notice = null), render()) : onBannerAction(a))) : null,
+      flowCard(), annotationCard(), quickNoteCard(), ...notesList()),
+  );
+}
+
+function flowCard() {
+  const ok = S.counts.frames >= 2; // Q-F1: more than two chain in selection order
+  return collapsibleCard({
+    id: "flow",
+    title: "Flow",
+    open: isOpen("flow"),
+    onToggle: () => toggleOpen("flow"),
+    description: "Connect screens with arrows to show the flow. Select two frames and press Connect, or turn on Auto connect.",
+    content: [
+      switchCtl({
+        id: "auto-connect",
+        label: "Auto connect",
+        hint: "(shift + click)",
+        checked: S.prefs.autoConnect,
+        onChange: (v) => {
+          S.prefs = { ...S.prefs, autoConnect: v };
+          send({ type: "savePrefs", prefs: S.prefs });
+          render();
+        },
+      }),
+      secondaryBtn("Connect", { id: "connect-btn", disabled: !ok, title: ok ? undefined : "Select two frames", onClick: () => ((S.flowNote = ""), send({ type: "connect" })) }),
+      S.flowNote
+        ? banner({ kind: "info", title: "Already connected", body: S.flowNote, dismiss: "dismiss" }, () => {
+            S.flowNote = "";
+            render();
+            document.getElementById("connect-btn")?.focus();
+          })
+        : null,
+    ],
+  });
+}
+
+function annotate(text: string, title = "") {
+  send({ type: "annotate", title, text, color: S.ann.color });
+}
+
+function annotationCard() {
+  const ok = S.counts.objects > 0; // Q-A1: the selection is the only requirement
+  return collapsibleCard({
+    id: "annotation",
+    title: "Annotation",
+    open: isOpen("annotation"),
+    onToggle: () => toggleOpen("annotation"),
+    description: "Select an object, it gets an outline with a numbered tab, and the annotation appears beside it. Numbers count up on their own.",
+    content: [
+      field({ id: "ann-title", label: "Title", value: S.ann.title, placeholder: "What's the topic?", onInput: (v) => (S.ann.title = v) }),
+      h(
+        "div",
+        { class: "field" },
+        h("label", { for: "ann-text" }, "Text"),
+        textArea({ id: "ann-text", value: S.ann.text, placeholder: "What do you want to annotate?", height: 84, onInput: (v) => (S.ann.text = v) }),
+      ),
+      colorPicker({ id: "ann-color", selected: S.ann.color, onSelect: (c) => ((S.ann.color = c), render()) }),
+      secondaryBtn("Create annotation", {
+        id: "ann-create",
+        disabled: !ok,
+        title: ok ? undefined : "Select an object",
+        onClick: () => {
+          S.annPending = true;
+          annotate(S.ann.text, S.ann.title);
+        },
+      }),
+    ],
+  });
+}
+
+function quickNoteCard() {
+  const empty = () => !S.noteDraft.trim();
+  const save = secondaryBtn("Save note", { id: "note-save", disabled: empty(), title: empty() ? "Write a note first" : undefined, onClick: saveNote });
+  return collapsibleCard({
+    id: "note",
+    title: "Quick note",
+    open: isOpen("note"),
+    onToggle: () => toggleOpen("note"),
+    description: "Quick notes stay in the plugin, not on the canvas. You can add them as annotations later.",
+    content: [
+      textArea({
+        id: "note-draft",
+        label: "Quick note",
+        value: S.noteDraft,
+        placeholder: "What do you want to remember?",
+        height: 72,
+        onInput: (v) => {
+          S.noteDraft = v;
+          setDisabled(save, empty());
+          save.title = empty() ? "Write a note first" : "";
+        },
+      }),
+      save,
+    ],
+  });
+}
+
+function saveNote() {
+  const text = S.noteDraft.trim();
+  if (!text) return;
+  S.notes = [{ id: uuid(), text, createdAt: new Date().toISOString() }, ...S.notes]; // Q-N5: newest first
+  S.noteDraft = "";
+  send({ type: "saveNotes", notes: S.notes });
+  render();
+  announce("Note saved");
+  document.getElementById("note-draft")?.focus();
+}
+
+/** Deletes only the note; annotations made from it stay on the canvas. */
+function confirmDeleteNote(n: QuickNote) {
+  const focus = (id: string) => (document.getElementById(id) ?? document.getElementById("tab-companion"))?.focus();
+  dialog(
+    { kind: "warning", title: "Delete this note?", body: "The note is removed from the plugin. Annotations made from it stay on the canvas." },
+    [
+      { label: "No", onClick: () => focus("del-" + n.id) },
+      {
+        label: "Yes, delete",
+        primary: true,
+        onClick: () => {
+          const i = S.notes.indexOf(n);
+          S.notes = S.notes.filter((x) => x.id !== n.id);
+          send({ type: "saveNotes", notes: S.notes });
+          render();
+          announce("Note deleted");
+          const next = S.notes[Math.min(i, S.notes.length - 1)];
+          focus(next ? "del-" + next.id : "note-draft"); // the next note, else the note field
+        },
+      },
+    ],
+    () => {}, // each button moves focus itself, after the re-render
+  );
+}
+
+/** `### Quick notes (n)` in Companion; "Add as annotation" while an object is selected (33). Not shown in Docs. */
+function notesList(): HTMLElement[] {
+  if (!S.notes.length) return [];
+  const key = "qn-companion";
+  const open = isOpen(key);
+  const withAction = S.counts.objects > 0;
+  return [
+    listHeading({ id: key + "-toggle", text: `Quick notes (${S.notes.length})`, open, controls: key, onToggle: () => toggleOpen(key) }),
+    open
+      ? h(
+          "ul",
+          { class: "notes", id: key },
+          ...S.notes.map((n) =>
+            noteCard({
+              id: n.id,
+              when: noteTime(n.createdAt),
+              text: n.text,
+              annotated: !!n.annotated,
+              onDelete: () => confirmDeleteNote(n),
+              action: withAction ? secondaryBtn("Add as annotation", { id: "add-" + n.id, onClick: () => ((S.notePending = n.id), annotate(n.text)) }) : undefined,
+            }),
+          ),
+        )
+      : null,
+  ].filter((x) => x !== null) as HTMLElement[];
+}
+
 // ---------- 23 / 24 / 25 settings ----------
 function openSettings() {
   resetSettingsDrafts();
@@ -784,6 +988,10 @@ function vSettings() {
 }
 
 function settingsBody(): Node[] {
+  return [heading(1, "Settings"), ...settingsSections()];
+}
+
+function settingsSections(): Node[] {
   if (isLocal())
     return [
       banner(
@@ -872,7 +1080,7 @@ function fileSection(): Node {
   return h(
     "section",
     { class: "section", "aria-labelledby": "sec-file" },
-    sectionHeading("This file", "Shared", "sec-file"),
+    sectionHeading("This file", "sec-file"),
     h("p", { class: "lead section-lead" }, "Saved in the Figma file. Changes apply to everyone who opens it."),
     field({ id: "s-link", label: "Repository link", required: true, value: S.set.link, error: S.set.linkError, after: savedMark("s-link"), onInput: (v) => (S.set.link = v), onCommit: commitLink }),
     field({
@@ -997,7 +1205,10 @@ function tokenSection(): Node {
     ...body,
   );
   if (editing && t) cardEl.onkeydown = (e: KeyboardEvent) => e.key === "Escape" && (e.preventDefault(), closeTokenEdit());
-  return h("section", { class: "section", "aria-labelledby": "sec-token" }, sectionHeading("Access token", "Only you", "sec-token"), cardEl);
+  return h("section", { class: "section", "aria-labelledby": "sec-token" }, sectionHeading("Access token", "sec-token"),
+    h("p", { class: "lead section-lead" }, "This plugin needs an access token to reach your repository. It is stored on this computer only."),
+    cardEl,
+  );
 }
 
 const ovSaved = () => ({ repo: S.user.repoOverride, branch: S.user.branchOverride, folder: S.user.folderOverride });
@@ -1057,7 +1268,7 @@ function advancedSection(): Node {
   return h(
     "section",
     { class: "section adv", "aria-labelledby": "sec-adv" },
-    sectionHeading("Advanced", "Only you", "sec-adv"),
+    sectionHeading("Advanced", "sec-adv"),
     h(
       "div",
       { class: "disclosure" },
@@ -1142,6 +1353,7 @@ const VIEWS: Record<Route, () => Node> = {
   branch: vBranch,
   saved: vSaved,
   home: vHome,
+  companion: vCompanion,
   settings: vSettings,
   fileSetUp: vFileSetUp,
 };
@@ -1387,7 +1599,27 @@ window.onmessage = (ev: MessageEvent) => {
     }
     case "selection":
       S.selection = m.selection;
-      if (S.route === "home") render();
+      S.counts = m.counts;
+      if (S.route === "home" || S.route === "companion") render();
+      return;
+    case "companion":
+      S.prefs = { ...DEFAULT_COMPANION_PREFS, ...m.prefs };
+      S.notes = m.notes;
+      if (S.route === "home" || S.route === "companion") render();
+      return;
+    case "announce":
+      if (S.annPending) {
+        S.annPending = false;
+        S.ann = { ...S.ann, title: "", text: "" }; // the colour stays (§4.2)
+      }
+      if (S.notePending) {
+        S.notes = S.notes.map((n) => (n.id === S.notePending ? { ...n, annotated: true } : n));
+        S.notePending = "";
+        send({ type: "saveNotes", notes: S.notes });
+      }
+      if (m.note) S.flowNote = m.text;
+      announce(m.text);
+      if (S.route === "companion") render();
       return;
     case "progress":
       S.busy = m.text;
@@ -1397,13 +1629,15 @@ window.onmessage = (ev: MessageEvent) => {
       void onBuilt(m.docs, m.fileKey);
       return;
     case "error":
+      S.annPending = false;
+      S.notePending = "";
       if (m.build) {
         S.busy = "";
         S.syncing = false;
         pending = null;
       }
       S.notice = { kind: "error", title: "Something went wrong", body: m.message };
-      if (S.route === "home") render();
+      if (S.route === "home" || S.route === "companion") render();
       return;
   }
 };

@@ -59,6 +59,20 @@ export type SelectionInfo = {
   docId?: string;
 } | null;
 
+/** Companion tab (handoff 03): per user, all files (clientStorage). */
+export type CompanionPrefs = {
+  autoConnect: boolean;
+  /** keys of collapsed cards / lists; default: everything open */
+  closed: string[];
+};
+export const DEFAULT_COMPANION_PREFS: CompanionPrefs = { autoConnect: false, closed: [] };
+
+/** Private to this user, per file (clientStorage, Q-N1). No frame link yet (HANDOFF-03 §7). */
+export type QuickNote = { id: string; text: string; /** ISO date */ createdAt: string; /** was added as an annotation (Q-N2: kept, marked) */ annotated?: boolean };
+
+/** Canvas selection, minus the plugin's own arrows and annotations. */
+export type SelectionCounts = { objects: number; frames: number };
+
 export type BuiltPayload = {
   docId: string;
   title: string;
@@ -79,13 +93,22 @@ export type UIToMain =
   | { type: "reId"; docId: string }
   | { type: "focus"; docId: string }
   /** docsFolder: the effective folder (personal override or file value) */
-  | { type: "build"; docsFolder: string };
+  | { type: "build"; docsFolder: string }
+  | { type: "savePrefs"; prefs: CompanionPrefs }
+  | { type: "saveNotes"; notes: QuickNote[] }
+  /** connect the selected frames in selection order */
+  | { type: "connect" }
+  /** one annotation per selected object; color = an ANNOTATION_COLORS name */
+  | { type: "annotate"; title: string; text: string; color: string };
 
 export type MainToUI =
   /** fileId: stable per-file id (figma.fileKey is not available to public plugins) */
   | { type: "config"; file: FileConfig; user: UserConfig; fileId: string }
   | { type: "docs"; docs: DocInfo[]; fileKey?: string }
-  | { type: "selection"; selection: SelectionInfo }
+  | { type: "selection"; selection: SelectionInfo; counts: SelectionCounts }
+  | { type: "companion"; prefs: CompanionPrefs; notes: QuickNote[] }
+  /** result of a canvas action, for the aria-live region */
+  | { type: "announce"; text: string; /** show it as a note too (Q-F2 "already connected") */ note?: boolean }
   | { type: "built"; docs: BuiltPayload[]; fileKey?: string }
   | { type: "progress"; text: string }
   /** `build`: the failed request was a conversion, so the UI should stop waiting for "built". */

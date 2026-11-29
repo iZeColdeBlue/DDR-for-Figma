@@ -1,5 +1,6 @@
 // Plugin main thread: orchestration only. All Figma access goes through `host` (src/extract/figmaHost.ts).
 import { host } from "./extract/figmaHost";
+import * as companion from "./extract/companionHost";
 import { buildDoc } from "./build";
 import { normalizeFolder } from "./paths";
 import type { BuiltPayload, DocInfo, UIToMain } from "./messages";
@@ -10,6 +11,7 @@ host.showUI(__html__);
 
 let docs: DocInfo[] = [];
 let busy = false;
+let started = false;
 
 async function refreshDocs(): Promise<void> {
   docs = await host.listDocs();
@@ -17,10 +19,18 @@ async function refreshDocs(): Promise<void> {
 }
 
 function postSelection(): void {
-  host.post({ type: "selection", selection: host.selection() });
+  host.post({ type: "selection", selection: host.selection(), counts: companion.counts() });
 }
 
-host.onSelectionChange(postSelection);
+const postError = (e: unknown) => host.post({ type: "error", message: e instanceof Error ? e.message : String(e) });
+
+host.onSelectionChange(() => {
+  postSelection();
+  companion
+    .trackSelection()
+    .then((r) => r && host.post({ type: "announce", ...r }))
+    .catch(postError);
+});
 
 async function buildAll(folder: string): Promise<{ docs: BuiltPayload[]; fileKey?: string }> {
   const docsFolder = normalizeFolder(folder);
@@ -50,7 +60,9 @@ async function handle(m: UIToMain): Promise<void> {
     case "init": {
       // Config first, so the first screen shows without waiting for every page to load (listDocs).
       host.post({ type: "config", ...(await host.loadConfig()) });
-      await refreshDocs();
+      host.post({ type: "companion", ...(await companion.loadCompanion(host.fileId())) });
+      await refreshDocs(); // loads all pages, which documentchange needs
+      if (!started) ((started = true), companion.start(postError));
       postSelection();
       if (docs.length && (await host.migrateLegacyFile())) host.post({ type: "config", ...(await host.loadConfig()) });
       return;
@@ -86,6 +98,18 @@ async function handle(m: UIToMain): Promise<void> {
       host.post({ type: "built", ...(await buildAll(m.docsFolder)) });
       return;
     }
+    case "savePrefs":
+      await companion.savePrefs(m.prefs);
+      return;
+    case "saveNotes":
+      await companion.saveNotes(host.fileId(), m.notes);
+      return;
+    case "connect":
+      host.post({ type: "announce", ...(await companion.connectSelection()) });
+      return;
+    case "annotate":
+      host.post({ type: "announce", text: await companion.createAnnotations(m) });
+      return;
   }
 }
 

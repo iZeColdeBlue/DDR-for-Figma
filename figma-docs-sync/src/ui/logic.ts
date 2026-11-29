@@ -117,3 +117,10 @@ export function expiryBanner(expires: Date | undefined, now = Date.now()): Banne
     link: { label: "Open Settings", action: "openSettings" },
   };
 }
+
+/** Note date/time as on the note card: `29.11.2026 - 10:37` (local time). */
+export function noteTime(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} - ${p(d.getHours())}:${p(d.getMinutes())}`;
+}

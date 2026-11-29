@@ -32,6 +32,7 @@ const page = () => {
   <a style="color:#9cf" href="/?as=teammate">Reopen as teammate</a>
   <button onclick="sel(true)">Select a frame</button>
   <button onclick="sel(false)">Clear selection</button>
+  <button onclick="sel2()">Select two frames</button>
   <button onclick="fetch('/edit').then(()=>alert('voice.md edited on GitHub'))">Edit a file on GitHub</button>
   <button onclick="delDoc()">Delete first frame</button>
   <pre id="log" style="white-space:pre-wrap;font-size:11px"></pre>
@@ -56,7 +57,10 @@ const f = document.getElementById("f");
 const log = (m) => (document.getElementById("log").textContent = JSON.stringify(m, (k, v) => (k === "token" && v ? "***" : v)).slice(0, 300) + "\\n" + document.getElementById("log").textContent.slice(0, 2000));
 const toUI = (m) => f.contentWindow.postMessage({ pluginMessage: m }, "*");
 const pub = () => docs.map(({ snap, ...d }) => d);
-window.sel = (on) => { selection = on ? { nodeId: "30:1", name: "New frame", type: "FRAME", markable: true } : null; toUI({ type: "selection", selection }); };
+let counts = { objects: 0, frames: 0 };
+window.sel = (on) => { selection = on ? { nodeId: "30:1", name: "New frame", type: "FRAME", markable: true } : null; counts = on ? { objects: 1, frames: 1 } : { objects: 0, frames: 0 }; toUI({ type: "selection", selection, counts }); };
+window.sel2 = () => { selection = null; counts = { objects: 2, frames: 2 }; toUI({ type: "selection", selection, counts }); };
+let annN = 0;
 window.delDoc = () => { docs.shift(); toUI({ type: "docs", docs: pub() }); };
 window.addEventListener("message", async (e) => {
   const m = e.source === f.contentWindow && e.data && e.data.pluginMessage;
@@ -67,8 +71,13 @@ window.addEventListener("message", async (e) => {
     const u = load(userKey, {});
     toUI({ type: "config", fileId: localStorage.getItem("fds-harness:fileId") || (localStorage.setItem("fds-harness:fileId", "file-" + Math.random().toString(36).slice(2)), localStorage.getItem("fds-harness:fileId")), file, user: { token: load("fds-harness:token:" + user, ""), tokenExpires: "", repoOverride: "", branchOverride: "", folderOverride: "", noticeDismissed: false, ...u } });
     toUI({ type: "docs", docs: pub(), fileKey: "FILEKEY1234" });
-    toUI({ type: "selection", selection });
-  } else if (m.type === "saveFileConfig") localStorage.setItem(fileKey, JSON.stringify(m.config));
+    toUI({ type: "selection", selection, counts });
+    toUI({ type: "companion", prefs: load("fds-harness:prefs:" + user, { autoConnect: false, closed: [] }), notes: load("fds-harness:notes:" + user, []) });
+  } else if (m.type === "savePrefs") localStorage.setItem("fds-harness:prefs:" + user, JSON.stringify(m.prefs));
+  else if (m.type === "saveNotes") localStorage.setItem("fds-harness:notes:" + user, JSON.stringify(m.notes));
+  else if (m.type === "connect") toUI({ type: "announce", text: "Arrow added: Frame A → Frame B" });
+  else if (m.type === "annotate") toUI({ type: "announce", text: "Annotation " + String(++annN).padStart(2, "0") + " added" });
+  else if (m.type === "saveFileConfig") localStorage.setItem(fileKey, JSON.stringify(m.config));
   else if (m.type === "saveUserConfig") {
     const { token, ...rest } = m.config;
     localStorage.setItem("fds-harness:token:" + user, JSON.stringify(token));
@@ -78,7 +87,7 @@ window.addEventListener("message", async (e) => {
     docs.push({ docId: "doc-new", name: "New frame", page: "Page 1", relPath: "new-frame.md", nodeId: "30:1", duplicate: false,
       snap: frame("New frame", [text("T", [seg("New frame", { fontSize: 32 })], { y: 0 })], { id: "30:1" }) });
     selection = { ...selection, markable: false, docId: "doc-new" };
-    toUI({ type: "docs", docs: pub() }); toUI({ type: "selection", selection });
+    toUI({ type: "docs", docs: pub() }); toUI({ type: "selection", selection, counts });
   } else if (m.type === "build") {
     const out = [];
     for (const d of docs) out.push(await buildDoc({ snapshot: d.snap, docId: d.docId, relPath: d.relPath, docsFolder: m.docsFolder, fileKey: "FILEKEY1234", exportPng: async (id) => new TextEncoder().encode(("PNG[" + id + "]").padEnd(64, ".")) }));
