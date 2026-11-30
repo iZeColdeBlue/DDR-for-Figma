@@ -44,3 +44,15 @@ export function placeCard(objectY: number, height: number, column: { y: number; 
 }
 
 export const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * How far a card must move to keep following its object (absolute positions, before and now).
+ * null when the object stayed put, or the card already moved by the same amount (it shares a moved parent, e.g. a section).
+ */
+export function follow(objPrev: Point, objNow: Point, cardPrev: Point, cardNow: Point): Point | null {
+  const same = (a: number, b: number) => Math.abs(a - b) < 0.01;
+  const d = { x: objNow.x - objPrev.x, y: objNow.y - objPrev.y };
+  if (same(d.x, 0) && same(d.y, 0)) return null;
+  if (same(cardNow.x - cardPrev.x, d.x) && same(cardNow.y - cardPrev.y, d.y)) return null;
+  return d;
+}

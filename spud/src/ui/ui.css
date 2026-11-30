@@ -92,7 +92,8 @@ code, .mono { font-family: var(--font-mono); }
 .field-error { display: flex; gap: 6px; align-items: center; font: 400 12px/18px var(--font-sans); color: var(--error); }
 
 /* ---------- banner ---------- */
-.banner { background: var(--surface); border: 1px solid var(--status); border-radius: var(--radius-md); overflow: hidden; }
+/* flex: none: in a scrolling column, overflow: hidden lets a banner shrink until its text is cut off */
+.banner { flex: none; background: var(--surface); border: 1px solid var(--status); border-radius: var(--radius-md); overflow: hidden; }
 .banner.success { --status: var(--success); }
 .banner.info { --status: var(--info); }
 .banner.warning { --status: var(--warning); }

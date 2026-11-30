@@ -2,7 +2,7 @@
 // Companion's clientStorage. Touches the `figma` global, like figmaHost.ts; the geometry is in companion/geometry.ts.
 // figma.createConnector() is FigJam-only, so arrows are the plugin's own vectors (HANDOFF-03 §4.1).
 import { ANNOTATION_COLORS, CARD_BODY, FLOW_COLOR, colorByName, type AnnotationColor } from "../companion/colors";
-import { CARD_GAP_X, OUTLINE_GAP, pad2, placeCard, route, type Rect } from "../companion/geometry";
+import { CARD_GAP_X, OUTLINE_GAP, follow, pad2, placeCard, route, type Point, type Rect } from "../companion/geometry";
 import { DEFAULT_COMPANION_PREFS, type CompanionPrefs, type QuickNote, type SelectionCounts } from "../messages";
 
 /** Plugin data. Every node the plugin draws carries `kind`, so its own changes can be told apart. */
@@ -14,7 +14,9 @@ const K = {
   target: "fds.target",
   ann: "fds.ann",
   objPos: "fds.objPos",
+  cardPos: "fds.cardPos",
   outlineSet: "fds.outlineSet",
+  cardComp: "fds.cardComp",
   style: "fds.style",
   created: "fds.created",
   n: "fds.n",
@@ -124,8 +126,7 @@ async function drawArrow(v: VectorNode, a: SceneNode, b: SceneNode): Promise<voi
     vertices: pts.map((p, i) => ({ x: p.x - minX, y: p.y - minY, strokeCap: i === pts.length - 1 ? "ARROW_LINES" : "NONE" })),
     segments: pts.slice(1).map((_, i) => ({ start: i, end: i + 1 })),
   });
-  v.x = minX;
-  v.y = minY;
+  moveAbs(v, minX, minY);
   v.setPluginData(K.route, key);
 }
 
@@ -158,22 +159,25 @@ function fonts(): Promise<Fonts> {
 export async function createAnnotations(d: { title: string; text: string; color: string }): Promise<string> {
   const objs = pick();
   if (!objs.length) throw new Error("Select an object first.");
-  const f = await fonts();
-  const set = await outlineSet(f);
+  const f = await step("Couldn't load the annotation fonts", fonts);
+  const set = await step("Couldn't set up the annotation outline component", () => outlineSet(f));
+  const comp = await step("Couldn't set up the annotation card component", () => cardComponent(f, set.parent as PageNode));
   const c = colorByName(d.color);
   const base = Date.now();
-  const cards = objs.map((o, i) => buildAnnotation(o, set, { title: d.title.trim(), text: d.text.trim() }, c, f, base + i));
-  await relayout();
+  const cards = await step("Couldn't draw the annotation", () =>
+    objs.map((o, i) => buildAnnotation(o, set, comp, { title: d.title.trim(), text: d.text.trim() }, c, base + i)),
+  );
+  await step("The annotation was added, but numbering failed", relayout);
   const nums = cards.filter((x) => !x.removed).map((x) => x.getPluginData(K.n));
   return nums.length === 1 ? `Annotation ${nums[0]} added` : `${nums.length} annotations added`;
 }
 
 /**
  * Outline = an instance of the "Annotation outline" component set (variant Tab = Top/Right/Bottom/Left),
- * so the tab side can be switched in Figma's properties panel. Card = its own frame. Not grouped, so each
- * can be moved on its own.
+ * so the tab side can be switched in Figma's properties panel. Card = an instance of the "Annotation card"
+ * component (properties Number, Title, Text, Show title, Show text). Not grouped, so each can be moved on its own.
  */
-function buildAnnotation(target: SceneNode, set: ComponentSetNode, d: { title: string; text: string }, c: AnnotationColor, f: Fonts, created: number): FrameNode {
+function buildAnnotation(target: SceneNode, set: ComponentSetNode, comp: ComponentNode, d: { title: string; text: string }, c: AnnotationColor, created: number): InstanceNode {
   const id = `${target.id}@${created}`;
   const outline = set.defaultVariant.createInstance();
   outline.name = "Annotation outline";
@@ -182,7 +186,37 @@ function buildAnnotation(target: SceneNode, set: ComponentSetNode, d: { title: s
   (outline.findOne((n) => n.name === "Number") as TextNode).fills = solid(c.on);
   tagAnnotation(outline, "outline", id, target, created);
 
-  const card = autoFrame("Card", "VERTICAL", 0, 0, CARD_BODY.fill);
+  const card = comp.createInstance();
+  card.strokes = solid(c.hex);
+  (card.findOne((n) => n.name === "Header") as FrameNode).fills = solid(c.hex);
+  for (const name of ["Number", "Title"]) (card.findOne((n) => n.name === name) as TextNode).fills = solid(c.on);
+  setProps(card, { Number: "00", Title: d.title || " ", Text: d.text || " ", "Show title": !!d.title, "Show text": !!d.text });
+  tagAnnotation(card, "card", id, target, created);
+  card.setPluginData(K.title, d.title);
+  card.setPluginData(K.text, d.text);
+  card.setPluginData(K.color, c.name);
+
+  for (const n of [outline, card]) figma.currentPage.appendChild(n);
+  glueOutline(outline, abs(target));
+  // First placement: right of the top-level frame (Q-A4), level with the object, below cards already there.
+  const t = abs(topLevel(target));
+  const x = t.x + t.width + CARD_GAP_X;
+  const column = figma.currentPage
+    .findAllWithCriteria({ types: ["FRAME", "INSTANCE"], pluginData: { keys: [K.ann] } })
+    .filter((n) => n !== card && n.getPluginData(K.kind) === "card" && absPos(n).x === x);
+  moveAbs(card, x, placeCard(abs(target).y, card.height, column.map((n) => ({ y: absPos(n).y, height: n.height }))));
+  card.setPluginData(K.objPos, posKey(abs(target)));
+  card.setPluginData(K.cardPos, posKey(absPos(card)));
+  return card;
+}
+
+/** The "Annotation card" component, made once per file next to the outline set. Fonts must be loaded. */
+async function cardComponent(f: Fonts, page: PageNode): Promise<ComponentNode> {
+  const id = figma.root.getPluginData(K.cardComp);
+  const existing = id ? await figma.getNodeByIdAsync(id) : null;
+  if (existing && existing.type === "COMPONENT" && !existing.removed) return existing;
+  const c = ANNOTATION_COLORS[0];
+  const card = autoFrame("Annotation card", "VERTICAL", 0, 0, CARD_BODY.fill);
   card.itemSpacing = 0;
   card.counterAxisSizingMode = "FIXED";
   card.resize(CARD_W, card.height);
@@ -196,39 +230,33 @@ function buildAnnotation(target: SceneNode, set: ComponentSetNode, d: { title: s
   head.layoutAlign = "STRETCH";
   head.primaryAxisSizingMode = "FIXED";
   head.itemSpacing = 12;
-  head.appendChild(text("Number", f.mono, 32, c.on, "00"));
-  if (d.title) {
-    const t = text("Title", f.bold, 32, c.on, d.title);
-    head.appendChild(t);
-    t.layoutGrow = 1;
-    t.textAutoResize = "HEIGHT";
-  }
-  if (d.text) {
-    const body = autoFrame("Body", "VERTICAL", 16, 12, null);
-    card.appendChild(body);
-    body.layoutAlign = "STRETCH";
-    body.counterAxisSizingMode = "FIXED";
-    const t = text("Text", f.regular, 20, CARD_BODY.text, d.text);
-    body.appendChild(t);
-    t.layoutAlign = "STRETCH";
-    t.textAutoResize = "HEIGHT";
-  }
-  tagAnnotation(card, "card", id, target, created);
-  card.setPluginData(K.title, d.title);
-  card.setPluginData(K.text, d.text);
-  card.setPluginData(K.color, c.name);
+  head.appendChild(text("Number", f.mono, 32, c.on, "01"));
+  const title = text("Title", f.bold, 32, c.on, "Title");
+  head.appendChild(title);
+  title.layoutGrow = 1;
+  title.textAutoResize = "HEIGHT";
+  const body = autoFrame("Body", "VERTICAL", 16, 12, null);
+  card.appendChild(body);
+  body.layoutAlign = "STRETCH";
+  body.counterAxisSizingMode = "FIXED";
+  const t = text("Text", f.regular, 20, CARD_BODY.text, "Description");
+  body.appendChild(t);
+  t.layoutAlign = "STRETCH";
+  t.textAutoResize = "HEIGHT";
 
-  for (const n of [outline, card]) figma.currentPage.appendChild(n);
-  glueOutline(outline, abs(target));
-  // First placement: right of the top-level frame (Q-A4), level with the object, below cards already there.
-  const t = abs(topLevel(target));
-  const x = t.x + t.width + CARD_GAP_X;
-  const column = figma.currentPage
-    .findAllWithCriteria({ types: ["FRAME"], pluginData: { keys: [K.ann] } })
-    .filter((n) => n !== card && n.getPluginData(K.kind) === "card" && n.x === x);
-  move(card, x, placeCard(abs(target).y, card.height, column.map((n) => ({ y: n.y, height: n.height }))));
-  card.setPluginData(K.objPos, posKey(abs(target)));
-  return card;
+  page.appendChild(card);
+  const comp = figma.createComponentFromNode(card);
+  comp.setPluginData(K.kind, "component");
+  const set = page.findChild((n) => n.type === "COMPONENT_SET");
+  comp.x = set ? set.x : 0;
+  comp.y = set ? set.y + set.height + 200 : 0;
+  // children by name: createComponentFromNode may hand back new nodes
+  const find = (name: string) => comp.findOne((n) => n.name === name) as TextNode;
+  find("Number").componentPropertyReferences = { characters: comp.addComponentProperty("Number", "TEXT", "01") };
+  find("Title").componentPropertyReferences = { characters: comp.addComponentProperty("Title", "TEXT", "Title"), visible: comp.addComponentProperty("Show title", "BOOLEAN", true) };
+  find("Text").componentPropertyReferences = { characters: comp.addComponentProperty("Text", "TEXT", "Description"), visible: comp.addComponentProperty("Show text", "BOOLEAN", true) };
+  figma.root.setPluginData(K.cardComp, comp.id);
+  return comp;
 }
 
 function tagAnnotation(n: SceneNode, kind: "outline" | "card", id: string, target: SceneNode, created: number): void {
@@ -342,7 +370,17 @@ export function relayout(): Promise<void> {
   queue = p.catch(() => {});
   return p;
 }
-const relayoutInBackground = () => void relayout().catch(reportError);
+const relayoutInBackground = () => void step("Couldn't update the arrows and annotation numbers", relayout).catch(reportError);
+
+/** Runs f and names the step in its error: Figma's own messages (e.g. "cannot convert to object") don't say what failed. */
+async function step<T>(what: string, f: () => T | Promise<T>): Promise<T> {
+  try {
+    return await f();
+  } catch (e) {
+    const where = e instanceof Error && e.stack ? [...e.stack.matchAll(/at ([\w.<>]+)/g)].slice(0, 3).map((m) => m[1]) : [];
+    throw new Error(`${what}. Figma said: ${e instanceof Error ? e.message : String(e)}${where.length ? ` (in ${where.join(" ← ")})` : ""}`);
+  }
+}
 
 /** Call once, after figma.loadAllPagesAsync() (required for documentchange with dynamic-page access). */
 export function start(onError: (e: unknown) => void): void {
@@ -373,7 +411,7 @@ async function layoutPage(): Promise<void> {
   }
 
   // Annotations: outline instance + card, linked by `ann`. Either may be deleted on its own.
-  type Item = { id: string; target: SceneNode; top: SceneNode; created: number; outline?: InstanceNode; card?: FrameNode };
+  type Item = { id: string; target: SceneNode; top: SceneNode; created: number; outline?: InstanceNode; card?: InstanceNode | FrameNode };
   const items = new Map<string, Item>();
   for (const n of page.findAllWithCriteria({ types: ["INSTANCE", "FRAME"], pluginData: { keys: [K.ann] } })) {
     const target = await live(n.getPluginData(K.target));
@@ -383,7 +421,7 @@ async function layoutPage(): Promise<void> {
     }
     const id = n.getPluginData(K.ann);
     const it = items.get(id) ?? { id, target, top: topLevel(target), created: Number(n.getPluginData(K.created)) };
-    if (n.type === "INSTANCE") it.outline = n;
+    if (n.getPluginData(K.kind) === "outline") it.outline = n as InstanceNode;
     else it.card = n;
     items.set(id, it);
   }
@@ -401,22 +439,26 @@ async function layoutPage(): Promise<void> {
       if (outline) {
         outline.setPluginData(K.n, n);
         setName(outline, `Annotation ${n} · outline`);
-        const prop = Object.keys(outline.componentProperties).find((k) => k.startsWith("Number"));
-        if (prop && outline.componentProperties[prop].value !== n) outline.setProperties({ [prop]: n });
+        setProps(outline, { Number: n });
         glueOutline(outline, r);
       }
       if (card) {
         card.setPluginData(K.n, n);
         setName(card, `Annotation ${n}`);
-        const num = (card.findChild((x) => x.name === "Header") as FrameNode | null)?.children[0] as TextNode | undefined;
-        if (num && num.characters !== n) num.characters = n;
-        // The card follows its object by the same offset, so wherever the user put it is kept.
-        const prev = card.getPluginData(K.objPos);
-        if (prev && prev !== posKey(r)) {
-          const [px, py] = prev.split(",").map(Number);
-          move(card, card.x + r.x - px, card.y + r.y - py);
+        if (card.type === "INSTANCE") setProps(card, { Number: n });
+        else {
+          // cards made before the card component: a plain frame
+          const num = (card.findChild((x) => x.name === "Header") as FrameNode | null)?.children[0] as TextNode | undefined;
+          if (num && num.characters !== n) num.characters = n;
         }
-        card.setPluginData(K.objPos, posKey(r));
+        // The card follows its object by the same offset, so wherever the user put it is kept. Not when it
+        // already moved along (both inside a moved section), else it would move twice.
+        const now = absPos(card);
+        const objPrev = parsePos(card.getPluginData(K.objPos));
+        const d = objPrev && follow(objPrev, r, parsePos(card.getPluginData(K.cardPos)) ?? now, now);
+        if (d) moveAbs(card, now.x + d.x, now.y + d.y);
+        setData(card, K.objPos, posKey(r));
+        setData(card, K.cardPos, posKey(absPos(card)));
       }
     });
   }
@@ -427,10 +469,38 @@ function glueOutline(o: InstanceNode, r: Rect): void {
   const w = Math.max(1, r.width + 2 * OUTLINE_GAP);
   const h = Math.max(1, r.height + 2 * OUTLINE_GAP);
   if (o.width !== w || o.height !== h) o.resize(w, h);
-  move(o, r.x - OUTLINE_GAP, r.y - OUTLINE_GAP);
+  moveAbs(o, r.x - OUTLINE_GAP, r.y - OUTLINE_GAP);
 }
 
-const posKey = (r: Rect) => `${r.x},${r.y}`;
+const posKey = (r: Point) => `${r.x},${r.y}`;
+const parsePos = (s: string): Point | null => {
+  if (!s) return null;
+  const [x, y] = s.split(",").map(Number);
+  return { x, y };
+};
+function setData(n: SceneNode, k: string, v: string): void {
+  if (n.getPluginData(k) !== v) n.setPluginData(k, v);
+}
+
+/** Set component properties by name ("Number"), whatever key suffix Figma gave them; skips unchanged ones. */
+function setProps(i: InstanceNode, v: Record<string, string | boolean>): void {
+  const p: Record<string, string | boolean> = {};
+  const props = i.componentProperties as ComponentProperties | undefined;
+  if (!props) {
+    // No readable properties (main component deleted, or pasted from another file): set the named texts directly.
+    for (const name of Object.keys(v)) {
+      const t = i.findOne((n) => n.type === "TEXT" && n.name === name) as TextNode | null;
+      const val = v[name];
+      if (t && typeof val === "string" && t.characters !== val) t.characters = val;
+    }
+    return;
+  }
+  for (const k of Object.keys(props)) {
+    const name = k.split("#")[0];
+    if (Object.prototype.hasOwnProperty.call(v, name) && props[k].value !== v[name]) p[k] = v[name];
+  }
+  if (Object.keys(p).length) i.setProperties(p);
+}
 
 // ---------- helpers ----------
 /** The node if it still exists on the current page, else null. */
@@ -454,6 +524,17 @@ function abs(n: SceneNode): Rect {
   if (b) return b;
   const [[, , x], [, , y]] = n.absoluteTransform;
   return { x, y, width: n.width, height: n.height };
+}
+
+/** Top-left in page coordinates (x/y are relative to the parent, e.g. a section). */
+function absPos(n: SceneNode): Point {
+  const [[, , x], [, , y]] = n.absoluteTransform;
+  return { x, y };
+}
+/** Move to a page position, whatever the parent. */
+function moveAbs(n: SceneNode, x: number, y: number): void {
+  const a = absPos(n);
+  move(n, n.x + x - a.x, n.y + y - a.y);
 }
 
 function move(n: SceneNode, x: number, y: number): void {

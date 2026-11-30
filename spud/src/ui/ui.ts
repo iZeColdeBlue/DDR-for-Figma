@@ -714,12 +714,13 @@ function homeBody(empty: boolean): Node[] {
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-type Issue = { kind: IssueKind; banner: BannerModel; onAction?: (a: string) => void };
+/** kind info: an explanation under Show more that doesn't change the status label */
+type Issue = { kind: IssueKind | "info"; banner: BannerModel; onAction?: (a: string) => void };
 const STATE_KIND: Record<ReturnType<typeof docState>["kind"], StatusKind> = { synced: "success", notSynced: "info", warning: "warning", conflict: "warning", error: "error" };
 
 /** Doc card (HANDOFF-02 §3): name + status, frame link + Show more, then the issue banners when open. */
 function card(key: string, name: string, frame: HTMLElement, issues: Issue[], synced: boolean, extra: Node[] = []): HTMLElement {
-  const st = docState(issues.map((i) => i.kind), synced);
+  const st = docState(issues.flatMap((i) => (i.kind === "info" ? [] : [i.kind])), synced);
   const id = key.replace(/[^A-Za-z0-9_-]/g, "-");
   const open = S.expanded.has(key);
   const toggle = issues.length
@@ -781,6 +782,10 @@ function docCard(d: DocInfo): Node {
     : [];
   const where = `${d.page} / ${d.name}`;
   const synced = !isLocal() && dd?.status === "up to date";
+  if (!isLocal() && dd?.status === "new")
+    issues.push({ kind: "info", banner: { kind: "info", title: "Not on GitHub yet", body: "This doc is added on the next sync." } });
+  if (!isLocal() && dd?.status === "changed")
+    issues.push({ kind: "info", banner: { kind: "info", title: "Changed in Figma", body: "Edited since the last sync. The next sync updates the file on GitHub." } });
   return card(d.docId, d.relPath.split("/").pop() ?? d.relPath, frameLink(`Frame: ${where}`, where, () => send({ type: "focus", docId: d.docId })), issues, synced, extra);
 }
 

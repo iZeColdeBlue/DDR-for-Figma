@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pad2, route, placeCard, CARD_GAP_Y } from "../src/companion/geometry";
+import { pad2, route, placeCard, follow, CARD_GAP_Y } from "../src/companion/geometry";
 import { ANNOTATION_COLORS, colorByName } from "../src/companion/colors";
 import { noteTime } from "../src/ui/logic";
 
@@ -43,6 +43,14 @@ describe("annotation cards stack beside the top-level frame", () => {
   it("numbers are two digits", () => {
     expect([pad2(1), pad2(12)]).toEqual(["01", "12"]);
   });
+});
+
+describe("annotation card follows its object", () => {
+  const o = { x: 0, y: 0 };
+  it("moves with the object", () => expect(follow(o, { x: 10, y: 5 }, o, o)).toEqual({ x: 10, y: 5 }));
+  it("stays when the object did not move", () => expect(follow(o, o, o, { x: 30, y: 0 })).toBeNull());
+  it("is not moved twice when it shares a moved parent (section)", () =>
+    expect(follow(o, { x: 10, y: 5 }, o, { x: 10, y: 5 })).toBeNull());
 });
 
 describe("annotation colours", () => {
