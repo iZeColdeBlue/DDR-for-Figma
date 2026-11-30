@@ -3,6 +3,7 @@
 // figma.createConnector() is FigJam-only, so arrows are the plugin's own vectors (HANDOFF-03 §4.1).
 import { ANNOTATION_COLORS, CARD_BODY, FLOW_COLOR, colorByName, type AnnotationColor } from "../companion/colors";
 import { CARD_GAP_X, OUTLINE_GAP, follow, pad2, placeCard, route, type Point, type Rect } from "../companion/geometry";
+import type { Annotation } from "../types";
 import { DEFAULT_COMPANION_PREFS, type CompanionPrefs, type QuickNote, type SelectionCounts } from "../messages";
 
 /** Plugin data. Every node the plugin draws carries `kind`, so its own changes can be told apart. */
@@ -500,6 +501,31 @@ function setProps(i: InstanceNode, v: Record<string, string | boolean>): void {
     if (Object.prototype.hasOwnProperty.call(v, name) && props[k].value !== v[name]) p[k] = v[name];
   }
   if (Object.keys(p).length) i.setProperties(p);
+}
+
+// ---------- docs ----------
+
+/** Annotations whose object lies inside `root` (the Doc frame), in number order. */
+export async function annotationsIn(root: SceneNode): Promise<Annotation[]> {
+  let page: BaseNode | null = root;
+  while (page && page.type !== "PAGE") page = page.parent;
+  if (!page) return [];
+  await (page as PageNode).loadAsync();
+  const out: Annotation[] = [];
+  for (const card of (page as PageNode).findAllWithCriteria({ pluginData: { keys: [K.ann] } })) {
+    if (card.getPluginData(K.kind) !== "card") continue;
+    let p = await figma.getNodeByIdAsync(card.getPluginData(K.target));
+    while (p && p !== root) p = p.parent;
+    if (p) out.push({ n: card.getPluginData(K.n), title: cardText(card, "Title", K.title), text: cardText(card, "Text", K.text) });
+  }
+  return out.sort((a, b) => a.n.localeCompare(b.n, undefined, { numeric: true }));
+}
+
+/** The text as edited on the canvas; the plugin data written at creation when the layer is gone. */
+function cardText(card: SceneNode, layer: string, key: string): string {
+  const t = "findOne" in card ? card.findOne((x) => x.type === "TEXT" && x.name === layer) : null;
+  // a hidden layer (Show title/Show text off on the card component) holds a placeholder, not content
+  return t ? (t.visible ? (t as TextNode).characters.trim() : "") : card.getPluginData(key);
 }
 
 // ---------- helpers ----------

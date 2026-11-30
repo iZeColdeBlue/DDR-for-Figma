@@ -1,6 +1,8 @@
 // Thin, JSON-serialisable node interface (blueprint §8). The Figma adapter
 // (figmaHost.ts) snapshots real SceneNodes into this shape; tests build it by hand.
 
+import type { Annotation } from "../types";
+
 export interface TextSegmentLike {
   text: string;
   fontSize: number;
@@ -30,4 +32,6 @@ export interface NodeLike {
   hasVisiblePaint: boolean;
   children?: NodeLike[];
   segments?: TextSegmentLike[];
+  /** Root only: Companion annotations whose object lies inside this node, in number order. */
+  annotations?: Annotation[];
 }

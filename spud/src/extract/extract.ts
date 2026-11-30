@@ -33,6 +33,7 @@ export function extractDoc(root: NodeLike, meta: ExtractMeta): DocModel {
     path: meta.path,
     figma: { fileKey: meta.fileKey, nodeId: root.id },
     blocks,
+    ...(root.annotations?.length ? { annotations: root.annotations } : {}),
   };
 }
 

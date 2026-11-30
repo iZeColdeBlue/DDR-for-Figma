@@ -86,3 +86,21 @@ describe("inline rendering", () => {
     expect(escapeText("a b")).toBe("a b");
   });
 });
+
+describe("annotations", () => {
+  const md = (annotations: DocModel["annotations"]) => renderDoc({ ...withImages, annotations }, { docsFolder: "docs", relPath: "buttons.md" }).markdown;
+  it("ends the doc with a table in the given order", () => {
+    const out = md([
+      { n: "01", title: "CTA", text: "Brand blue on hover" },
+      { n: "02", title: "", text: "No title" },
+    ]);
+    expect(out.endsWith("## Annotations\n\n| # | Title | Note |\n| --- | --- | --- |\n| 01 | CTA | Brand blue on hover |\n| 02 |  | No title |\n")).toBe(true);
+  });
+  it("keeps cells on one line and escapes pipes and Markdown", () => {
+    expect(md([{ n: "01", title: "a | b", text: "line *1*\nline 2" }])).toContain("| 01 | a \\| b | line \\*1\\*<br>line 2 |");
+  });
+  it("no section without annotations", () => {
+    expect(md([])).not.toContain("Annotations");
+    expect(md(undefined)).not.toContain("Annotations");
+  });
+});
