@@ -13,6 +13,11 @@ describe("model basics", () => {
   it("carries meta and node id", () => {
     const m = run(frame("My Doc", [], { id: "5:5" }));
     expect(m).toMatchObject({ docId: "D", title: "My Doc", path: "docs/x.md", figma: { fileKey: "KEY", nodeId: "5:5" }, blocks: [] });
+    expect(m.annotations).toBeUndefined();
+  });
+  it("carries the root's annotations into the model", () => {
+    const annotations = [{ n: "01", title: "CTA", text: "Brand blue on hover" }];
+    expect(run({ ...frame("Doc", []), annotations }).annotations).toEqual(annotations);
   });
 });
 

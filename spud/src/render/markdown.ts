@@ -1,5 +1,5 @@
 // render layer: DocModel -> Markdown + asset list. Pure; no Figma dependency.
-import type { AssetRef, Block, DocModel, Span } from "../types";
+import type { Annotation, AssetRef, Block, DocModel, Span } from "../types";
 import { assetPath, relativePath } from "../paths";
 
 export type RenderOptions = {
@@ -23,6 +23,7 @@ export function renderDoc(model: DocModel, opts: RenderOptions): RenderResult {
   }
 
   const head = frontMatter(model);
+  if (model.annotations?.length) parts.push(annotationTable(model.annotations));
   const body = parts.join("\n\n");
   const markdown = head + GENERATED_NOTE + "\n" + (body ? "\n" + body + "\n" : "");
   return { markdown, assets };
@@ -50,6 +51,16 @@ function renderBlock(block: Block, model: DocModel, opts: RenderOptions, assets:
       return `![${escapeAlt(block.alt)}](${encodeUrl(rel)})`;
     }
   }
+}
+
+// ---------- annotations ----------
+
+function annotationTable(list: Annotation[]): string {
+  // Cells are one line: newlines become <br>, pipes are escaped.
+  const cell = (s: string) =>
+    s.trim().split(/\r\n|\n|\r/).map((l) => escapeText(l.trim())).join("<br>").replace(/\|/g, "\\|");
+  const rows = list.map((a) => `| ${cell(a.n)} | ${cell(a.title)} | ${cell(a.text)} |`);
+  return ["## Annotations", "", "| # | Title | Note |", "| --- | --- | --- |", ...rows].join("\n");
 }
 
 // ---------- front matter ----------

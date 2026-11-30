@@ -4,6 +4,7 @@ import type { NodeLike, TextSegmentLike } from "./nodeLike";
 import { DEFAULT_FILE_CONFIG, DEFAULT_USER_CONFIG, type DocInfo, type FileConfig, type MainToUI, type SelectionInfo, type UIToMain, type UserConfig } from "../messages";
 import { slugify, uniqueRelPath } from "../paths";
 import { uuid } from "../uuid";
+import { annotationsIn } from "./companionHost";
 
 const PD = { docId: "fds.docId", relPath: "fds.relPath", nodeId: "fds.nodeId" } as const;
 /** Storage keys. File config: figma.root plugin data. Token + per-file user state: clientStorage. */
@@ -160,7 +161,10 @@ export const host = {
   async snapshot(nodeId: string): Promise<NodeLike> {
     const n = (await figma.getNodeByIdAsync(nodeId)) as SceneNode | null;
     if (!n) throw new Error("Frame not found (was it deleted?).");
-    return snapshotNode(n, true, new Map());
+    const root = await snapshotNode(n, true, new Map());
+    const annotations = await annotationsIn(n);
+    if (annotations.length) root.annotations = annotations;
+    return root;
   },
 
   async exportPng(nodeId: string): Promise<Uint8Array> {

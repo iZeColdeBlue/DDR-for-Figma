@@ -16,6 +16,15 @@ describe("buildDoc", () => {
     expect(a.files.map((f) => f.sha)).toEqual(b.files.map((f) => f.sha));
     expect(a.markdown).toBe(b.markdown);
   });
+  it("editing an annotation changes the Markdown SHA (doc shows as changed)", async () => {
+    resetIds();
+    const exportPng = async () => new Uint8Array([1]);
+    const mk = (text: string) =>
+      buildDoc({ snapshot: { ...frame("Doc", []), annotations: [{ n: "01", title: "CTA", text }] }, docId: "D", relPath: "doc.md", docsFolder: "docs", exportPng });
+    const [a, b] = [await mk("old"), await mk("new")];
+    expect(a.markdown).toContain("| 01 | CTA | old |");
+    expect(a.files[0].sha).not.toBe(b.files[0].sha);
+  });
   it("an image that fails to export is dropped from the Markdown with a warning (no broken link)", async () => {
     resetIds();
     const bad = shape("Divider", { type: "LINE", y: 0, h: 0 });

@@ -14,12 +14,16 @@ export type Block =
   | { type: "list"; ordered: boolean; items: Span[][] }
   | { type: "image"; alt: string; nodeId: string };
 
+/** A Companion annotation on an object inside the Doc frame; `n` is its canvas number, e.g. "01". */
+export type Annotation = { n: string; title: string; text: string };
+
 export type DocModel = {
   docId: string; // stable UUID stored in plugin data on the frame
   title: string; // frame name
   path: string; // e.g. "docs/buttons.md"
   figma: { fileKey?: string; nodeId: string };
   blocks: Block[];
+  annotations?: Annotation[];
 };
 
 /** A file that will exist in the repo. `sha` is the git blob SHA of `bytes`. */
