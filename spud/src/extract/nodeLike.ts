@@ -2,6 +2,7 @@
 // (figmaHost.ts) snapshots real SceneNodes into this shape; tests build it by hand.
 
 import type { Annotation } from "../types";
+import type { DocDetails } from "../messages";
 
 export interface TextSegmentLike {
   text: string;
@@ -34,4 +35,10 @@ export interface NodeLike {
   segments?: TextSegmentLike[];
   /** Root only: Companion annotations whose object lies inside this node, in number order. */
   annotations?: Annotation[];
+  /** Doc builder tags (HANDOFF-04 §6.3): section type, layer role, original placeholder text. */
+  section?: "table" | "screen" | "text";
+  role?: string;
+  placeholder?: string;
+  /** Root only: details of a Mark-as-doc doc (`docDetails` plugin data, §7). */
+  details?: DocDetails;
 }

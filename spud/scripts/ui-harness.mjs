@@ -33,7 +33,7 @@ const page = () => {
   <button onclick="sel(true)">Select a frame</button>
   <button onclick="sel(false)">Clear selection</button>
   <button onclick="sel2()">Select two frames</button>
-  <button onclick="fetch('/edit').then(()=>alert('voice.md edited on GitHub'))">Edit a file on GitHub</button>
+  <button onclick="fetch('/edit').then(()=>alert('settings-redesign.md edited on GitHub'))">Edit a file on GitHub</button>
   <button onclick="delDoc()">Delete first frame</button>
   <pre id="log" style="white-space:pre-wrap;font-size:11px"></pre>
 </div>
@@ -47,9 +47,11 @@ const load = (k, d) => JSON.parse(localStorage.getItem(k) || "null") || d;
 const { buildDoc, frame, seg, shape, text, resetIds } = H;
 resetIds();
 let docs = [
-  { docId: "doc-buttons", name: "Payment form", page: "Checkout", relPath: "checkout-payment-form.md", nodeId: "10:1", duplicate: false,
+  { docId: "doc-buttons", name: "Payment form", page: "Checkout", relPath: "checkout-payment-form.md", nodeId: "10:1", duplicate: false, title: "Checkout payment form",
+    details: { description: "Redesign of the payment step: card entry and error handling.", issues: ["github.com/your-name/product/issues/123"], what: "1. Pay button disabled until the form is valid.\\n2. Errors appear next to their field.", why: "People drop out when they can't see which field is wrong." },
     snap: frame("Payment form", [text("T", [seg("Payment form", { fontSize: 32 })], { y: 0 }), text("I", [seg("Use buttons to pay.")], { y: 50 }), shape("Pay button", { type: "INSTANCE", y: 100 })], { id: "10:1" }) },
-  { docId: "doc-voice", name: "Flow", page: "Onboarding", relPath: "onboarding-flow.md", nodeId: "20:1", duplicate: false,
+  { docId: "doc-voice", name: "Redesign", page: "Settings", relPath: "settings-redesign.md", nodeId: "20:1", duplicate: false, title: "Settings / Redesign",
+    details: { description: "", issues: [], what: "", why: "" },
     snap: frame("Flow", [text("T", [seg("Flow", { fontSize: 32 })], { y: 0 }), text("L", [seg("Be clear\\nBe kind", { list: "UNORDERED" })], { y: 50 })], { id: "20:1" }) },
 ];
 let selection = null;
@@ -84,10 +86,18 @@ window.addEventListener("message", async (e) => {
     localStorage.setItem(userKey, JSON.stringify(rest));
   } else if (m.type === "listDocs") toUI({ type: "docs", docs: pub(), fileKey: "FILEKEY1234" });
   else if (m.type === "mark" && selection) {
-    docs.push({ docId: "doc-new", name: "New frame", page: "Page 1", relPath: "new-frame.md", nodeId: "30:1", duplicate: false,
+    docs.push({ docId: "doc-new", name: "New frame", page: "Page 1", relPath: "new-frame.md", nodeId: "30:1", duplicate: false, title: "New frame", details: { description: "", issues: [], what: "", why: "" },
       snap: frame("New frame", [text("T", [seg("New frame", { fontSize: 32 })], { y: 0 })], { id: "30:1" }) });
     selection = { ...selection, markable: false, docId: "doc-new" };
     toUI({ type: "docs", docs: pub() }); toUI({ type: "selection", selection, counts });
+  } else if (m.type === "newDoc") {
+    const { title, layout, ...details } = m.doc, id = "doc-" + Date.now();
+    docs.push({ docId: id, name: title, page: "Page 1", relPath: title.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".md", nodeId: "40:" + docs.length, duplicate: false, title, details,
+      snap: frame(title, [text("T", [seg(title, { fontSize: 40 })], { y: 0 })], { id: "40:" + docs.length }) });
+    toUI({ type: "docs", docs: pub() }); toUI({ type: "announce", text: "Doc created" });
+  } else if (m.type === "saveDetails") {
+    const d = docs.find((x) => x.docId === m.docId); Object.assign(d, { title: m.title, details: m.details });
+    toUI({ type: "docs", docs: pub() }); toUI({ type: "announce", text: "Details saved" });
   } else if (m.type === "build") {
     const out = [];
     for (const d of docs) out.push(await buildDoc({ snapshot: d.snap, docId: d.docId, relPath: d.relPath, docsFolder: m.docsFolder, fileKey: "FILEKEY1234", exportPng: async (id) => new TextEncoder().encode(("PNG[" + id + "]").padEnd(64, ".")) }));
@@ -104,7 +114,7 @@ createServer(async (req, res) => {
   if (url.pathname === "/browser.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(readFileSync(`${out}/browser.js`));
   if (url.pathname === "/reset") return (gh = new FakeGitHub()), res.end("ok");
   if (url.pathname === "/edit") {
-    const p = Object.keys(gh.files()).find((k) => k.endsWith("onboarding-flow.md"));
+    const p = Object.keys(gh.files()).find((k) => k.endsWith("settings-redesign.md"));
     if (p) gh.userEdit(p, "# edited on GitHub\n");
     return res.end(p ? "ok" : "nothing synced yet");
   }

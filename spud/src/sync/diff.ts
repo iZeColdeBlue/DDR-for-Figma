@@ -146,8 +146,10 @@ export function computeDiff(input: DiffInput): DiffResult {
       continue;
     }
 
+    // A renamed doc (Edit details, Q-D7) moves its files: the old ones go without asking.
+    const moved = !!old && old.path !== d.path;
     for (const p of removedNow) {
-      if (confirm) deletes.push({ path: p, docId: d.docId });
+      if (confirm || moved) deletes.push({ path: p, docId: d.docId });
       else {
         pendingDeletes.push({ path: p, docId: d.docId });
         nextFiles[p] = oldFiles[p]; // still tracked until deleted

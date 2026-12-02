@@ -29,8 +29,8 @@ describe("architecture rules", () => {
       expect(read(f), rel(f)).not.toMatch(/figmaHost|plugin-typings/);
     }
   });
-  it("extract/ (except the two hosts) is pure: no figma global, no network", () => {
-    for (const f of src.filter((f) => /^extract\//.test(rel(f)) && !/(figma|companion)Host\.ts$/.test(rel(f)))) {
+  it("extract/ (except the hosts) is pure: no figma global, no network", () => {
+    for (const f of src.filter((f) => /^extract\//.test(rel(f)) && !/(figma|companion|doc)Host\.ts$/.test(rel(f)))) {
       expect(read(f), rel(f)).not.toMatch(FIGMA_WORD);
     }
   });

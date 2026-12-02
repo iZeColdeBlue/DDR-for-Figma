@@ -4,6 +4,7 @@
 import { ANNOTATION_COLORS, CARD_BODY, FLOW_COLOR, colorByName, type AnnotationColor } from "../companion/colors";
 import { CARD_GAP_X, OUTLINE_GAP, follow, pad2, placeCard, route, type Point, type Rect } from "../companion/geometry";
 import type { Annotation } from "../types";
+import { annotationColumnFor, roleOf } from "./docHost";
 import { DEFAULT_COMPANION_PREFS, type CompanionPrefs, type QuickNote, type SelectionCounts } from "../messages";
 
 /** Plugin data. Every node the plugin draws carries `kind`, so its own changes can be told apart. */
@@ -18,7 +19,7 @@ const K = {
   cardPos: "fds.cardPos",
   outlineSet: "fds.outlineSet",
   cardComp: "fds.cardComp",
-  style: "fds.style",
+  compVersion: "fds.compVersion",
   created: "fds.created",
   n: "fds.n",
   title: "fds.title",
@@ -161,12 +162,11 @@ export async function createAnnotations(d: { title: string; text: string; color:
   const objs = pick();
   if (!objs.length) throw new Error("Select an object first.");
   const f = await step("Couldn't load the annotation fonts", fonts);
-  const set = await step("Couldn't set up the annotation outline component", () => outlineSet(f));
-  const comp = await step("Couldn't set up the annotation card component", () => cardComponent(f, set.parent as PageNode));
+  const comps = await step("Couldn't set up the annotation components", () => components(f));
   const c = colorByName(d.color);
   const base = Date.now();
   const cards = await step("Couldn't draw the annotation", () =>
-    objs.map((o, i) => buildAnnotation(o, set, comp, { title: d.title.trim(), text: d.text.trim() }, c, base + i)),
+    objs.map((o, i) => buildAnnotation(o, comps, { title: d.title.trim(), text: d.text.trim() }, c, base + i)),
   );
   await step("The annotation was added, but numbering failed", relayout);
   const nums = cards.filter((x) => !x.removed).map((x) => x.getPluginData(K.n));
@@ -174,31 +174,33 @@ export async function createAnnotations(d: { title: string; text: string; color:
 }
 
 /**
- * Outline = an instance of the "Annotation outline" component set (variant Tab = Top/Right/Bottom/Left),
- * so the tab side can be switched in Figma's properties panel. Card = an instance of the "Annotation card"
- * component (properties Number, Title, Text, Show title, Show text). Not grouped, so each can be moved on its own.
+ * Outline = an instance of the "Annotation outline" set (variants Tab = Top/Right/Bottom/Left and Color),
+ * card = an instance of the "Annotation card" set (variant Color; properties Number, Title, Show title, Text),
+ * so tab side and colour can be switched in Figma's properties panel. Not grouped: each can be moved on its own.
  */
-function buildAnnotation(target: SceneNode, set: ComponentSetNode, comp: ComponentNode, d: { title: string; text: string }, c: AnnotationColor, created: number): InstanceNode {
+function buildAnnotation(target: SceneNode, comps: Comps, d: { title: string; text: string }, c: AnnotationColor, created: number): InstanceNode {
   const id = `${target.id}@${created}`;
-  const outline = set.defaultVariant.createInstance();
+  const outline = variant(comps.outline, { Tab: "Top", Color: c.name }).createInstance();
   outline.name = "Annotation outline";
-  (outline.findOne((n) => n.name === "Outline") as RectangleNode).strokes = solid(c.hex);
-  (outline.findOne((n) => n.name === "Tab") as FrameNode).fills = solid(c.hex);
-  (outline.findOne((n) => n.name === "Number") as TextNode).fills = solid(c.on);
   tagAnnotation(outline, "outline", id, target, created);
 
-  const card = comp.createInstance();
-  card.strokes = solid(c.hex);
-  (card.findOne((n) => n.name === "Header") as FrameNode).fills = solid(c.hex);
-  for (const name of ["Number", "Title"]) (card.findOne((n) => n.name === name) as TextNode).fills = solid(c.on);
-  setProps(card, { Number: "00", Title: d.title || " ", Text: d.text || " ", "Show title": !!d.title, "Show text": !!d.text });
+  const card = variant(comps.card, { Color: c.name }).createInstance();
+  fillCard(card, d.title, d.text);
   tagAnnotation(card, "card", id, target, created);
   card.setPluginData(K.title, d.title);
   card.setPluginData(K.text, d.text);
   card.setPluginData(K.color, c.name);
 
-  for (const n of [outline, card]) figma.currentPage.appendChild(n);
+  figma.currentPage.appendChild(outline);
   glueOutline(outline, abs(target));
+  // Inside a Screen section's slot: the card goes into that section's annotation column (HANDOFF-04 §6.4).
+  const col = annotationColumnFor(target);
+  if (col) {
+    col.appendChild(card);
+    card.layoutSizingHorizontal = "FILL";
+    return card;
+  }
+  figma.currentPage.appendChild(card);
   // First placement: right of the top-level frame (Q-A4), level with the object, below cards already there.
   const t = abs(topLevel(target));
   const x = t.x + t.width + CARD_GAP_X;
@@ -211,53 +213,11 @@ function buildAnnotation(target: SceneNode, set: ComponentSetNode, comp: Compone
   return card;
 }
 
-/** The "Annotation card" component, made once per file next to the outline set. Fonts must be loaded. */
-async function cardComponent(f: Fonts, page: PageNode): Promise<ComponentNode> {
-  const id = figma.root.getPluginData(K.cardComp);
-  const existing = id ? await figma.getNodeByIdAsync(id) : null;
-  if (existing && existing.type === "COMPONENT" && !existing.removed) return existing;
-  const c = ANNOTATION_COLORS[0];
-  const card = autoFrame("Annotation card", "VERTICAL", 0, 0, CARD_BODY.fill);
-  card.itemSpacing = 0;
-  card.counterAxisSizingMode = "FIXED";
-  card.resize(CARD_W, card.height);
-  card.strokes = solid(c.hex);
-  card.strokeWeight = 2;
-  card.strokeAlign = "INSIDE";
-  card.cornerRadius = 8;
-  card.clipsContent = true;
-  const head = autoFrame("Header", "HORIZONTAL", 16, 8, c.hex);
-  card.appendChild(head);
-  head.layoutAlign = "STRETCH";
-  head.primaryAxisSizingMode = "FIXED";
-  head.itemSpacing = 12;
-  head.appendChild(text("Number", f.mono, 32, c.on, "01"));
-  const title = text("Title", f.bold, 32, c.on, "Title");
-  head.appendChild(title);
-  title.layoutGrow = 1;
-  title.textAutoResize = "HEIGHT";
-  const body = autoFrame("Body", "VERTICAL", 16, 12, null);
-  card.appendChild(body);
-  body.layoutAlign = "STRETCH";
-  body.counterAxisSizingMode = "FIXED";
-  const t = text("Text", f.regular, 20, CARD_BODY.text, "Description");
-  body.appendChild(t);
-  t.layoutAlign = "STRETCH";
-  t.textAutoResize = "HEIGHT";
-
-  page.appendChild(card);
-  const comp = figma.createComponentFromNode(card);
-  comp.setPluginData(K.kind, "component");
-  const set = page.findChild((n) => n.type === "COMPONENT_SET");
-  comp.x = set ? set.x : 0;
-  comp.y = set ? set.y + set.height + 200 : 0;
-  // children by name: createComponentFromNode may hand back new nodes
-  const find = (name: string) => comp.findOne((n) => n.name === name) as TextNode;
-  find("Number").componentPropertyReferences = { characters: comp.addComponentProperty("Number", "TEXT", "01") };
-  find("Title").componentPropertyReferences = { characters: comp.addComponentProperty("Title", "TEXT", "Title"), visible: comp.addComponentProperty("Show title", "BOOLEAN", true) };
-  find("Text").componentPropertyReferences = { characters: comp.addComponentProperty("Text", "TEXT", "Description"), visible: comp.addComponentProperty("Show text", "BOOLEAN", true) };
-  figma.root.setPluginData(K.cardComp, comp.id);
-  return comp;
+/** Title shows only when given; an empty note hides the body (a visibility override, not a property). */
+function fillCard(card: InstanceNode, title: string, text: string): void {
+  setProps(card, { Title: title || " ", "Show title": !!title, Text: text || " " });
+  const body = card.findOne((n) => n.name === "Body");
+  if (body && body.visible !== !!text) body.visible = !!text;
 }
 
 function tagAnnotation(n: SceneNode, kind: "outline" | "card", id: string, target: SceneNode, created: number): void {
@@ -268,52 +228,158 @@ function tagAnnotation(n: SceneNode, kind: "outline" | "card", id: string, targe
 }
 
 type Side = "Top" | "Right" | "Bottom" | "Left";
-/** Bump when the outline style changes: existing sets are restyled in place, so their instances update too. */
-const OUTLINE_STYLE = "2";
+type Comps = { outline: ComponentSetNode; card: ComponentSetNode };
+/** Bump when the components change: both sets are rebuilt and every annotation is moved onto them. */
+const COMP_VERSION = "3";
 
-/** The "Annotation outline" component set, made once per file on its own page. */
-async function outlineSet(f: Fonts): Promise<ComponentSetNode> {
-  const setId = figma.root.getPluginData(K.outlineSet);
-  const existing = setId ? await figma.getNodeByIdAsync(setId) : null;
-  if (existing && existing.type === "COMPONENT_SET" && !existing.removed) {
-    if (existing.getPluginData(K.style) !== OUTLINE_STYLE) {
-      for (const v of existing.children as ComponentNode[]) {
-        const side = /Tab=(\w+)/.exec(v.name)?.[1] as Side | undefined;
-        if (side) styleVariant(v, side);
-      }
-      existing.setPluginData(K.style, OUTLINE_STYLE);
-    }
-    return existing;
+/** The variant with these values, else the default one. */
+function variant(set: ComponentSetNode, want: Record<string, string>): ComponentNode {
+  const match = (set.children as ComponentNode[]).find((v) => Object.keys(want).every((k) => v.variantProperties?.[k] === want[k]));
+  return match ?? set.defaultVariant;
+}
+
+/** The two component sets, made once per file on the "Annotation components" page. */
+async function components(f: Fonts): Promise<Comps> {
+  const get = async (k: string) => {
+    const id = figma.root.getPluginData(k);
+    const n = id ? await figma.getNodeByIdAsync(id) : null;
+    return n && !("removed" in n && n.removed) ? n : null;
+  };
+  const oldOutline = await get(K.outlineSet);
+  const oldCard = await get(K.cardComp);
+  if (oldOutline?.type === "COMPONENT_SET" && oldCard?.type === "COMPONENT_SET" && figma.root.getPluginData(K.compVersion) === COMP_VERSION)
+    return { outline: oldOutline, card: oldCard };
+
+  // (Re)build. Files from before have a one-colour outline set and a card component without Color.
+  let page = figma.root.children.find((p) => p.name === "Annotation components");
+  if (!page) {
+    page = figma.createPage();
+    page.name = "Annotation components";
   }
-  const page = figma.createPage();
-  page.name = "Annotation components";
-  const variants = (["Top", "Right", "Bottom", "Left"] as const).map((side, i) => {
-    const comp = figma.createComponent();
-    comp.name = `Tab=${side}`;
-    comp.resize(200, 120);
-    comp.x = i * 360;
-    comp.fills = [];
-    comp.clipsContent = false; // the tab sits outside the outline
-    const outline = part(figma.createRectangle(), "Outline");
-    comp.appendChild(outline);
-    outline.resize(200, 120);
-    outline.fills = [];
-    outline.strokes = solid(ANNOTATION_COLORS[0].hex);
-    outline.constraints = { horizontal: "STRETCH", vertical: "STRETCH" };
-    const tab = autoFrame("Tab", "HORIZONTAL", 0, 0, ANNOTATION_COLORS[0].hex);
-    tab.appendChild(text("Number", f.mono, 32, ANNOTATION_COLORS[0].on, "01"));
-    comp.appendChild(tab);
-    page.appendChild(comp);
-    styleVariant(comp, side);
-    return comp;
-  });
+  const comps = { outline: outlineSet(f, page), card: cardSet(f, page) };
+  comps.card.y = comps.outline.y + comps.outline.height + 200;
+  migrate(comps);
+  for (const n of [oldOutline, oldCard]) if (n && "remove" in n) n.remove();
+  figma.root.setPluginData(K.outlineSet, comps.outline.id);
+  figma.root.setPluginData(K.cardComp, comps.card.id);
+  figma.root.setPluginData(K.compVersion, COMP_VERSION);
+  return comps;
+}
+
+/** Move every annotation in the file onto the new sets, keeping its colour, tab side, title and note. */
+function migrate(comps: Comps): void {
+  const all = figma.root.findAllWithCriteria({ types: ["INSTANCE", "FRAME"], pluginData: { keys: [K.ann] } });
+  const colorOf = new Map<string, string>();
+  for (const n of all) if (n.getPluginData(K.kind) === "card") colorOf.set(n.getPluginData(K.ann), colorByName(n.getPluginData(K.color)).name);
+  for (const i of all) {
+    if (i.type !== "INSTANCE") continue; // cards from before the card component stay plain frames
+    const color = colorOf.get(i.getPluginData(K.ann)) ?? ANNOTATION_COLORS[0].name;
+    if (i.getPluginData(K.kind) === "outline") {
+      i.swapComponent(variant(comps.outline, { Tab: String(prop(i, "Tab") ?? "Top"), Color: color }));
+      i.resetOverrides(); // the old per-instance colour overrides would hide the Color variant
+    } else {
+      const title = String(prop(i, "Title") ?? i.getPluginData(K.title)).trim();
+      const text = String(prop(i, "Text") ?? i.getPluginData(K.text)).trim();
+      const showTitle = prop(i, "Show title") !== false;
+      i.swapComponent(variant(comps.card, { Color: color }));
+      i.resetOverrides();
+      fillCard(i, showTitle ? title : "", text);
+    }
+  }
+}
+
+/** A property value by name ("Title"), whatever key suffix Figma gave it; undefined when unreadable. */
+function prop(i: InstanceNode, name: string): string | boolean | undefined {
+  const props = i.componentProperties as ComponentProperties | undefined;
+  if (!props) return undefined;
+  const k = Object.keys(props).find((x) => x.split("#")[0] === name);
+  return k ? (props[k].value as string | boolean) : undefined;
+}
+
+/** Variants Tab × Color. The Number text property is shared by all. */
+function outlineSet(f: Fonts, page: PageNode): ComponentSetNode {
+  const variants: ComponentNode[] = [];
+  ANNOTATION_COLORS.forEach((c, row) =>
+    (["Top", "Right", "Bottom", "Left"] as const).forEach((side, col) => {
+      const comp = figma.createComponent();
+      comp.name = `Tab=${side}, Color=${c.name}`;
+      comp.resize(200, 120);
+      comp.x = col * 360;
+      comp.y = row * 260;
+      comp.fills = [];
+      comp.clipsContent = false; // the tab sits outside the outline
+      const outline = part(figma.createRectangle(), "Outline");
+      comp.appendChild(outline);
+      outline.resize(200, 120);
+      outline.fills = [];
+      outline.strokes = solid(c.hex);
+      outline.constraints = { horizontal: "STRETCH", vertical: "STRETCH" };
+      const tab = autoFrame("Tab", "HORIZONTAL", 0, 0, c.hex);
+      tab.appendChild(text("Number", f.mono, 32, c.on, "01"));
+      comp.appendChild(tab);
+      page.appendChild(comp);
+      styleVariant(comp, side);
+      variants.push(comp);
+    }),
+  );
   const set = figma.combineAsVariants(variants, page);
   set.name = "Annotation outline";
   set.setPluginData(K.kind, "component");
-  set.setPluginData(K.style, OUTLINE_STYLE);
   const key = set.addComponentProperty("Number", "TEXT", "01");
   for (const v of set.children as ComponentNode[]) (v.findOne((n) => n.name === "Number") as TextNode).componentPropertyReferences = { characters: key };
-  figma.root.setPluginData(K.outlineSet, set.id);
+  return set;
+}
+
+/** Variant Color; properties Number, Title, Show title, Text. Fonts must be loaded. */
+function cardSet(f: Fonts, page: PageNode): ComponentSetNode {
+  const variants = ANNOTATION_COLORS.map((c, i) => {
+    const card = autoFrame("Card", "VERTICAL", 0, 0, CARD_BODY.fill);
+    card.itemSpacing = 0;
+    card.counterAxisSizingMode = "FIXED";
+    card.resize(CARD_W, card.height);
+    card.strokes = solid(c.hex);
+    card.strokeWeight = 2;
+    card.strokeAlign = "INSIDE";
+    card.cornerRadius = 8;
+    card.clipsContent = true;
+    const head = autoFrame("Header", "HORIZONTAL", 16, 8, c.hex);
+    card.appendChild(head);
+    head.layoutAlign = "STRETCH";
+    head.primaryAxisSizingMode = "FIXED";
+    head.itemSpacing = 12;
+    head.appendChild(text("Number", f.mono, 32, c.on, "01"));
+    const title = text("Title", f.bold, 32, c.on, "Title");
+    head.appendChild(title);
+    title.layoutGrow = 1;
+    title.textAutoResize = "HEIGHT";
+    const body = autoFrame("Body", "VERTICAL", 16, 12, null);
+    card.appendChild(body);
+    body.layoutAlign = "STRETCH";
+    body.counterAxisSizingMode = "FIXED";
+    const t = text("Text", f.regular, 20, CARD_BODY.text, "Description");
+    body.appendChild(t);
+    t.layoutAlign = "STRETCH";
+    t.textAutoResize = "HEIGHT";
+    page.appendChild(card);
+    card.x = i * (CARD_W + 40);
+    const comp = figma.createComponentFromNode(card);
+    comp.name = `Color=${c.name}`;
+    return comp;
+  });
+  const set = figma.combineAsVariants(variants, page);
+  set.name = "Annotation card";
+  set.setPluginData(K.kind, "component");
+  const num = set.addComponentProperty("Number", "TEXT", "01");
+  const title = set.addComponentProperty("Title", "TEXT", "Title");
+  const show = set.addComponentProperty("Show title", "BOOLEAN", true);
+  const note = set.addComponentProperty("Text", "TEXT", "Description");
+  for (const v of set.children as ComponentNode[]) {
+    // children by name: createComponentFromNode may hand back new nodes
+    const find = (name: string) => v.findOne((n) => n.name === name) as TextNode;
+    find("Number").componentPropertyReferences = { characters: num };
+    find("Title").componentPropertyReferences = { characters: title, visible: show };
+    find("Text").componentPropertyReferences = { characters: note };
+  }
   return set;
 }
 
@@ -411,7 +477,7 @@ async function layoutPage(): Promise<void> {
     else await drawArrow(v, a, b);
   }
 
-  // Annotations: outline instance + card, linked by `ann`. Either may be deleted on its own.
+  // Annotations: outline instance + card, linked by `ann`.
   type Item = { id: string; target: SceneNode; top: SceneNode; created: number; outline?: InstanceNode; card?: InstanceNode | FrameNode };
   const items = new Map<string, Item>();
   for (const n of page.findAllWithCriteria({ types: ["INSTANCE", "FRAME"], pluginData: { keys: [K.ann] } })) {
@@ -426,6 +492,13 @@ async function layoutPage(): Promise<void> {
     else it.card = n;
     items.set(id, it);
   }
+  // Deleting either half deletes the annotation, so the rest renumber.
+  for (const it of [...items.values()])
+    if (!it.outline || !it.card) {
+      it.outline?.remove();
+      it.card?.remove();
+      items.delete(it.id);
+    }
   if (!items.size) return;
   await fonts(); // texts are rewritten when numbers change
 
@@ -452,6 +525,7 @@ async function layoutPage(): Promise<void> {
           const num = (card.findChild((x) => x.name === "Header") as FrameNode | null)?.children[0] as TextNode | undefined;
           if (num && num.characters !== n) num.characters = n;
         }
+        if (inColumn(card)) return; // auto layout places it; sorted below
         // The card follows its object by the same offset, so wherever the user put it is kept. Not when it
         // already moved along (both inside a moved section), else it would move twice.
         const now = absPos(card);
@@ -462,6 +536,18 @@ async function layoutPage(): Promise<void> {
         setData(card, K.cardPos, posKey(absPos(card)));
       }
     });
+  }
+  sortColumns([...items.values()].flatMap((it) => (it.card ? [it.card] : [])));
+}
+
+/** Cards in a Screen section's annotation column, in number order. */
+const inColumn = (card: SceneNode) => !!card.parent && roleOf(card.parent) === "annotations";
+function sortColumns(cards: SceneNode[]): void {
+  const byN = (a: SceneNode, b: SceneNode) => a.getPluginData(K.n).localeCompare(b.getPluginData(K.n), undefined, { numeric: true });
+  for (const col of new Set(cards.filter(inColumn).map((c) => c.parent as FrameNode))) {
+    const now = col.children.filter((c) => c.getPluginData(K.kind) === "card");
+    const sorted = [...now].sort(byN);
+    if (sorted.some((c, i) => c !== now[i])) for (const c of sorted) col.appendChild(c);
   }
 }
 
@@ -514,9 +600,10 @@ export async function annotationsIn(root: SceneNode): Promise<Annotation[]> {
   const out: Annotation[] = [];
   for (const card of (page as PageNode).findAllWithCriteria({ pluginData: { keys: [K.ann] } })) {
     if (card.getPluginData(K.kind) !== "card") continue;
+    const path: string[] = [];
     let p = await figma.getNodeByIdAsync(card.getPluginData(K.target));
-    while (p && p !== root) p = p.parent;
-    if (p) out.push({ n: card.getPluginData(K.n), title: cardText(card, "Title", K.title), text: cardText(card, "Text", K.text) });
+    for (; p && p !== root; p = p.parent) path.push(p.id);
+    if (p) out.push({ n: card.getPluginData(K.n), title: cardText(card, "Title", K.title), text: cardText(card, "Text", K.text), path });
   }
   return out.sort((a, b) => a.n.localeCompare(b.n, undefined, { numeric: true }));
 }
@@ -526,6 +613,49 @@ function cardText(card: SceneNode, layer: string, key: string): string {
   const t = "findOne" in card ? card.findOne((x) => x.type === "TEXT" && x.name === layer) : null;
   // a hidden layer (Show title/Show text off on the card component) holds a placeholder, not content
   return t ? (t.visible ? (t as TextNode).characters.trim() : "") : card.getPluginData(key);
+}
+
+/** Nodes the plugin draws (arrows, outlines, cards, its components): never part of a doc's content. */
+export const isPluginNode = (n: SceneNode): boolean => !!n.getPluginData(K.kind);
+
+/**
+ * PNG of `n` with the annotation outlines of objects inside it drawn on top. The outlines live on the page,
+ * not in the frame, so this exports a temporary group of copies and removes it again; the canvas is untouched.
+ */
+export async function exportWithOutlines(n: SceneNode, settings: ExportSettingsImage): Promise<Uint8Array> {
+  let page: BaseNode | null = n;
+  while (page && page.type !== "PAGE") page = page.parent;
+  // shortcut: sections can't be grouped, so a filled section exports without outlines; upgrade if docs need it
+  if (!page || n.type === "SECTION") return n.exportAsync(settings);
+  const outlines: SceneNode[] = [];
+  for (const o of (page as PageNode).findAllWithCriteria({ types: ["INSTANCE"], pluginData: { keys: [K.ann] } })) {
+    if (o.getPluginData(K.kind) !== "outline" || o.removed || within(o, n)) continue; // one inside n is exported with it already
+    const t = await figma.getNodeByIdAsync(o.getPluginData(K.target));
+    if (t && within(t, n)) outlines.push(o);
+  }
+  if (!outlines.length) return n.exportAsync(settings);
+  const copies: SceneNode[] = [];
+  try {
+    for (const src of [n, ...outlines]) {
+      const c = src.clone();
+      (page as PageNode).appendChild(c);
+      c.setPluginData(K.ann, ""); // so the numbering pass doesn't take a copy for an annotation
+      c.setPluginData("fds.docId", ""); // nor the docs list for a doc
+      moveAbs(c, absPos(src).x, absPos(src).y);
+      copies.push(c);
+    }
+    const g = figma.group(copies, page as PageNode);
+    g.name = "Spud export (temporary)";
+    g.setPluginData(K.kind, "export");
+    return await g.exportAsync(settings);
+  } finally {
+    for (const c of copies) if (!c.removed) c.remove(); // the emptied group goes with them
+  }
+}
+
+function within(n: BaseNode, ancestor: BaseNode): boolean {
+  for (let p: BaseNode | null = n; p; p = p.parent) if (p === ancestor) return true;
+  return false;
 }
 
 // ---------- helpers ----------

@@ -6,7 +6,10 @@ import {
   DEFAULT_COMPANION_PREFS,
   DEFAULT_FILE_CONFIG,
   DEFAULT_USER_CONFIG,
+  EMPTY_DETAILS,
   type BuiltPayload,
+  type DocDetails,
+  type Layout,
   type CompanionPrefs,
   type QuickNote,
   type SelectionCounts,
@@ -78,7 +81,7 @@ import {
 
 type Route =
   | "loading" | "splash" | "choice" | "need" | "account" | "repo" | "token" | "connect" | "branch" | "saved"
-  | "home" | "companion" | "settings" | "fileSetUp";
+  | "home" | "companion" | "settings" | "fileSetUp" | "docForm";
 type TestState = "untested" | "testing" | "ok" | "error";
 
 const S = {
@@ -115,6 +118,10 @@ const S = {
   expanded: new Set<string>(),
   syncErrors: new Map<string, BannerModel>(),
   syncing: false,
+  /** what the busy state is for: the Refresh icon spins only for a refresh */
+  refreshing: false,
+  /** New doc / Edit details (HANDOFF-04 §5); null when closed */
+  form: null as DocForm | null,
   // home
   docs: [] as DocInfo[],
   built: [] as BuiltPayload[],
@@ -142,6 +149,16 @@ const S = {
   flowNote: "",
 };
 let pending: null | "status" | "sync" | "zip" = null;
+
+type FormFields = DocDetails & { title: string; layout: Layout };
+type DocForm = FormFields & {
+  /** edit: the doc being edited and its fields as loaded (Save is disabled until something changes) */
+  docId?: string;
+  initial?: string;
+  issueDraft: string;
+  infoOpen: boolean;
+  listOpen: boolean;
+};
 let focusHeading = false;
 
 const app = document.getElementById("app") as HTMLElement;
@@ -234,8 +251,18 @@ function render(): void {
   const FOCUSABLE = "button, a[href], input";
   const focusIdx = focused && !focusId && app.contains(focused) ? [...app.querySelectorAll(FOCUSABLE)].indexOf(focused) : -1;
   const sel = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
+  // Auto connect only while its switch is in view: leaving Companion or collapsing Flow turns it off.
+  if (S.prefs.autoConnect && (S.route !== "companion" || !isOpen("flow"))) {
+    S.prefs = { ...S.prefs, autoConnect: false };
+    send({ type: "savePrefs", prefs: S.prefs });
+  }
+  const scroll = app.querySelector(".screen-body")?.scrollTop ?? 0;
+  const route = app.dataset.route;
   const view = VIEWS[S.route]();
   app.replaceChildren(view);
+  app.dataset.route = S.route;
+  const body = app.querySelector(".screen-body");
+  if (body && route === S.route) body.scrollTop = scroll;
   if (focusHeading) {
     focusHeading = false;
     const h1 = app.querySelector<HTMLElement>("h1");
@@ -283,7 +310,7 @@ function vSplash() {
       "main",
       { class: "splash" },
       h("div", { class: "logo", role: "img", "aria-label": "Plugin logo (placeholder)" }, h("span", { "aria-hidden": "true" }, "##")),
-      h("div", { class: "splash-text" }, heading(1, "Figma Docs Sync"), h("p", { class: "lead" }, "Turn frames into Markdown docs and keep them in step with your repository.")),
+      h("div", { class: "splash-text" }, heading(1, "Spud"), h("p", { class: "lead" }, "Turn frames into Markdown docs and keep them in step with your repository.")),
       h(
         "ul",
         { class: "features" },
@@ -404,7 +431,7 @@ function vToken() {
       heading(2, "Create an access token"),
       h("p", { class: "lead" }, "The plugin needs a key to write to your repository. Create a fine-grained token that can only touch that repo."),
       ghWindow("github.com/settings/personal-access-tokens/new", [
-        { label: "Token name", value: "Figma Docs Sync", badge: 1 },
+        { label: "Token name", value: "Spud", badge: 1 },
         { label: "Repo access", value: "Only select repositories", ring: true, badge: 2 },
         { label: "Contents", value: "Read and write", ring: true, badge: 3 },
         { label: "Expiration", value: "90 days" },
@@ -645,12 +672,13 @@ function vHome() {
     { class: "screen" },
     tabs("docs", switchTab),
     h("main", { class: "screen-body" }, ...homeBody(empty)),
-    h("footer", { class: "screen-footer home" + (empty ? " empty-footer" : "") }, ...homeFooter(empty)),
+    h("footer", { class: "screen-footer home" }, ...homeFooter()),
   );
 }
 
 function switchTab(t: Tab) {
   if (t === "settings") resetSettingsDrafts();
+  S.form = null; // a tab leaves New doc / Edit details without saving (§5.1)
   S.route = t === "docs" ? "home" : t;
   render();
   document.getElementById("tab-" + t)?.focus();
@@ -658,24 +686,35 @@ function switchTab(t: Tab) {
 
 const orphans = () => (S.diff?.orphans ?? []).filter((o) => o.removed.length || o.conflicts.length);
 
-function markBtn(cls = "") {
+/** Mark as doc follows the canvas selection (HANDOFF-04 §4.2); the reason it is disabled is in the tooltip. */
+function markBtn(): HTMLButtonElement {
   const sel = S.selection;
-  const hint = sel ? (sel.docId ? `“${sel.name}” is a doc` : sel.markable ? `Selected: ${sel.name}` : `Can’t mark a ${sel.type.toLowerCase()}`) : "Select a frame to mark it";
-  // The hint is not drawn in round 2; it stays as the button's description for screen readers and as a tooltip.
-  return [
+  const why = !sel?.markable ? (sel?.docId ? "This frame is already a doc" : sel?.inDoc ? "This frame is inside a doc" : "Select a frame on the canvas first") : undefined;
+  return secondaryBtn("Mark as doc", { id: "mark-btn", iconBefore: "tag", disabled: !!why, title: why, onClick: () => !S.busy && send({ type: "mark" }) });
+}
+
+function listHead(): HTMLElement {
+  const busy = S.refreshing && !!S.busy;
+  return h(
+    "div",
+    { class: "list-head" },
+    heading(1, `Docs (${S.docs.length})`),
     h(
-      "button",
-      { type: "button", id: "mark-btn", class: "btn btn-secondary " + cls, title: hint, "aria-describedby": "mark-hint", onclick: () => sel?.markable && !S.busy && send({ type: "mark" }) },
-      icon("plus", 16, 1.8),
-      "Mark as doc",
+      "div",
+      { class: "list-tools" },
+      isLocal() ? null : inLink("Download all", () => startBuild("zip")),
+      h(
+        "button",
+        { type: "button", id: "refresh-btn", class: "icon-btn hdr", "aria-label": "Refresh docs", title: "Refresh", "aria-busy": busy ? "true" : undefined, onclick: () => !S.busy && refresh() },
+        icon("reload", 16, 1.8, busy ? "spin" : ""),
+      ),
     ),
-    h("span", { class: "sr-only", id: "mark-hint" }, hint),
-  ];
+  );
 }
 
 function homeBody(empty: boolean): Node[] {
   const out: Node[] = [];
-  out.push(h("div", { class: "list-head" }, heading(1, `Docs (${S.docs.length})`), inLink("Refresh", refresh)));
+  out.push(listHead());
   if (isLocal()) {
     out.push(
       banner(
@@ -698,7 +737,7 @@ function homeBody(empty: boolean): Node[] {
   out.push(h("div", { class: S.busy ? "small" : "sr-only", role: "status" }, S.busy || ""));
 
   if (empty) {
-    out.push(h("div", { class: "empty" }, h("p", { class: "empty-title" }, "No docs yet."), h("p", { class: "lead" }, "Select a frame and choose Mark as doc."), ...markBtn("btn-pad")));
+    out.push(h("div", { class: "empty" }, h("p", { class: "empty-title" }, "No docs yet."), h("p", { class: "lead" }, "Select a frame and choose Mark as doc.")));
     return out;
   }
   for (const d of S.docs) out.push(docCard(d));
@@ -718,33 +757,53 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 type Issue = { kind: IssueKind | "info"; banner: BannerModel; onAction?: (a: string) => void };
 const STATE_KIND: Record<ReturnType<typeof docState>["kind"], StatusKind> = { synced: "success", notSynced: "info", warning: "warning", conflict: "warning", error: "error" };
 
-/** Doc card (HANDOFF-02 §3): name + status, frame link + Show more, then the issue banners when open. */
-function card(key: string, name: string, frame: HTMLElement, issues: Issue[], synced: boolean, extra: Node[] = []): HTMLElement {
+/**
+ * Doc card (HANDOFF-02 §3, HANDOFF-04 §4.3): name + status, description, frame link + Show more (on every card),
+ * then the issue banners and the read-only details when open.
+ */
+function card(key: string, name: string, frame: HTMLElement, issues: Issue[], synced: boolean, extra: Node[] = [], o: { desc?: string; details?: Node[] } = {}): HTMLElement {
   const st = docState(issues.flatMap((i) => (i.kind === "info" ? [] : [i.kind])), synced);
   const id = key.replace(/[^A-Za-z0-9_-]/g, "-");
   const open = S.expanded.has(key);
-  const toggle = issues.length
-    ? showMore(open, "d-" + id, () => {
-        if (open) S.expanded.delete(key);
-        else S.expanded.add(key);
-        render();
-      })
-    : null;
-  toggle?.setAttribute("id", "more-" + id);
+  const toggle = showMore(open, "d-" + id, () => {
+    if (open) S.expanded.delete(key);
+    else S.expanded.add(key);
+    render();
+  });
+  toggle.setAttribute("id", "more-" + id);
   return h(
     "div",
     { class: "card doc" },
     h("div", { class: "doc-head" }, h("div", { class: "doc-name", id: "n-" + id }, name), statusLabel(STATE_KIND[st.kind], st.label)),
+    o.desc ? h("div", { class: "doc-desc", title: o.desc }, o.desc) : null,
     h("div", { class: "doc-row" }, frame, toggle),
     open
       ? h(
           "div",
           { class: "doc-details", id: "d-" + id, role: "group", "aria-labelledby": "n-" + id },
           ...issues.map((i) => banner(i.banner, i.onAction ?? onBannerAction, { role: null })),
+          ...(o.details ?? []),
         )
       : null,
     ...extra,
   );
+}
+
+const issueHref = (u: string) => (/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
+
+/** The filled-in details, read-only, then Edit details / Add details (§4.3). */
+function detailRows(d: DocInfo): Node[] {
+  const row = (label: string, value: Node | string) => h("div", { class: "detail" }, h("span", { class: "label" }, label), h("div", { class: "detail-v" }, value));
+  const { issues, what, why } = d.details;
+  const rows = [
+    issues.length ? row("Related issue", h("span", {}, ...issues.map((u) => h("a", { class: "detail-link", href: issueHref(u), target: "_blank", rel: "noreferrer" }, u)))) : null,
+    what.trim() ? row("What are we changing?", what) : null,
+    why.trim() ? row("Why are we changing it?", why) : null,
+  ].filter((r): r is HTMLDivElement => !!r);
+  return [
+    ...(rows.length ? rows : [h("p", { class: "small-muted" }, "Nothing added yet.")]),
+    secondaryBtn(rows.length ? "Edit details" : "Add details", { id: "edit-" + d.docId.replace(/[^A-Za-z0-9_-]/g, "-"), onClick: () => openForm(d) }),
+  ];
 }
 
 function docCard(d: DocInfo): Node {
@@ -782,22 +841,253 @@ function docCard(d: DocInfo): Node {
     : [];
   const where = `${d.page} / ${d.name}`;
   const synced = !isLocal() && dd?.status === "up to date";
-  if (!isLocal() && dd?.status === "new")
-    issues.push({ kind: "info", banner: { kind: "info", title: "Not on GitHub yet", body: "This doc is added on the next sync." } });
+  // A new doc gets no banner: the NOT SYNCED label already says it (HANDOFF-04 review).
   if (!isLocal() && dd?.status === "changed")
     issues.push({ kind: "info", banner: { kind: "info", title: "Changed in Figma", body: "Edited since the last sync. The next sync updates the file on GitHub." } });
-  return card(d.docId, d.relPath.split("/").pop() ?? d.relPath, frameLink(`Frame: ${where}`, where, () => send({ type: "focus", docId: d.docId })), issues, synced, extra);
+  return card(d.docId, d.relPath.split("/").pop() ?? d.relPath, frameLink(`Frame: ${where}`, where, () => send({ type: "focus", docId: d.docId })), issues, synced, extra, {
+    desc: d.details.description.trim(),
+    details: detailRows(d),
+  });
 }
 
-function homeFooter(empty: boolean): Node[] {
+/** Footer (HANDOFF-04 §4.2): New doc + Mark as doc, then Sync all, or Download all .zip without a repository. */
+function homeFooter(): Node[] {
   const busy = !!S.busy;
   const none = !S.docs.length; // Q5: nothing to download or sync
-  const zipOpts = { onClick: () => startBuild("zip"), iconBefore: "download" as const, busy: busy && !S.syncing, disabled: none };
-  const syncLabel = S.syncing ? "Syncing…" : "Sync all";
-  const row = isLocal()
-    ? footerRow(primaryBtn("Download all .zip", zipOpts), secondaryBtn(syncLabel, { iconAfter: "refresh", disabled: true, title: "Connect a repository to sync" }))
-    : footerRow(secondaryBtn("Download all .zip", zipOpts), primaryBtn(syncLabel, { onClick: trySync, iconAfter: "refresh", busy, disabled: none || !canSync() }));
-  return empty ? [row] : [...markBtn(), row];
+  const mark = markBtn();
+  const markOff = mark.getAttribute("aria-disabled") === "true";
+  const pair = h("div", { class: "btn-row pair" }, secondaryBtn("New doc", { id: "new-doc-btn", iconBefore: "filePlus", onClick: () => openForm() }), mark);
+  if (markOff) pair.classList.add("mark-off");
+  const main = isLocal()
+    ? primaryBtn("Download all .zip", { onClick: () => startBuild("zip"), iconBefore: "download", busy: busy && !S.syncing, disabled: none })
+    : primaryBtn(S.syncing ? "Syncing…" : "Sync all", { onClick: trySync, iconBefore: "refresh", busy, disabled: none || !canSync() });
+  return [pair, main];
+}
+
+// ---------- 44–48 New doc / Edit details (HANDOFF-04 §5) ----------
+const LAYOUTS: { id: Layout; name: string; desc: string }[] = [
+  { id: "standard", name: "Standard", desc: "Table, screen, text" },
+  { id: "blank", name: "Blank", desc: "Title and description only" },
+];
+const fieldsOf = (f: FormFields): FormFields => ({ title: f.title.trim(), description: f.description, issues: f.issues, what: f.what, why: f.why, layout: f.layout });
+
+/** No doc: New doc (44). A doc: Edit details (48), filled in from the doc. */
+function openForm(d?: DocInfo) {
+  const base = d ? { title: d.title, ...d.details } : { title: "", ...EMPTY_DETAILS };
+  S.form = { ...base, layout: "standard", docId: d?.docId, issueDraft: "", infoOpen: !!(base.what.trim() || base.why.trim()), listOpen: false };
+  if (d) S.form.initial = JSON.stringify(fieldsOf(S.form));
+  S.notice = null;
+  go("docForm");
+}
+
+function closeForm(focusId?: string) {
+  S.form = null;
+  go("home");
+  if (focusId) document.getElementById(focusId)?.focus();
+}
+
+/** Why the main button is disabled, or "" when it can be used. */
+function formBlocked(f: DocForm): string {
+  if (!f.title.trim()) return "Add a title first";
+  if (f.docId && JSON.stringify(fieldsOf(withDraft(f))) === f.initial) return "Nothing has changed yet";
+  return "";
+}
+/** A link still in the input counts as added, so it isn't lost on Create / Save. */
+const withDraft = (f: DocForm): DocForm => (f.issueDraft.trim() ? { ...f, issues: [...f.issues, f.issueDraft.trim()] } : f);
+
+function submitForm() {
+  const f = S.form;
+  if (!f || formBlocked(f)) return;
+  const v = fieldsOf(withDraft(f));
+  const details: DocDetails = { description: v.description, issues: v.issues, what: v.what, why: v.why };
+  if (f.docId) {
+    S.expanded.add(f.docId); // the card stays open (§5.2)
+    send({ type: "saveDetails", docId: f.docId, title: v.title, details });
+    closeForm("edit-" + f.docId.replace(/[^A-Za-z0-9_-]/g, "-"));
+  } else {
+    send({ type: "newDoc", doc: { ...details, title: v.title, layout: v.layout } });
+    closeForm();
+  }
+}
+
+/** Update the main button in place while typing (no re-render, so the caret and scroll stay). */
+function syncSubmit() {
+  const b = document.getElementById("form-submit");
+  if (!b || !S.form) return;
+  const why = formBlocked(S.form);
+  setDisabled(b, !!why);
+  if (why) b.setAttribute("title", why);
+  else b.removeAttribute("title");
+}
+
+function areaField(id: string, label: string, value: string, placeholder: string, onInput: (v: string) => void, help?: string) {
+  const t = textArea({ id, value, placeholder, height: 76, onInput: (v) => (onInput(v), syncSubmit()) });
+  if (help) t.setAttribute("aria-describedby", id + "-help");
+  return h("div", { class: "field" }, h("label", { for: id }, label, h("span", { class: "opt" }, "(optional)")), t, help ? h("div", { class: "help", id: id + "-help" }, help) : null);
+}
+
+function vDocForm() {
+  const f = S.form as DocForm;
+  const isNew = !f.docId;
+  const set = (patch: Partial<DocForm>) => (Object.assign(f, patch), syncSubmit());
+
+  const title = field({
+    id: "f-title",
+    label: "Title",
+    required: true,
+    value: f.title,
+    placeholder: isNew ? "e.g. Checkout payment form" : "",
+    help: isNew ? "Becomes the file name and the heading." : "Filled in from the doc. Becomes the file name and the heading.",
+    onInput: (v) => set({ title: v }),
+  });
+
+  const addIssue = () => {
+    const v = f.issueDraft.trim();
+    if (!v) return;
+    f.issues = [...f.issues, v];
+    f.issueDraft = "";
+    render();
+  };
+  const issue = field({ id: "f-issue", label: "Related issue", optional: true, value: f.issueDraft, placeholder: "Paste an issue link", help: "Added as a row in the table.", onInput: (v) => set({ issueDraft: v }) });
+  (issue.querySelector("input") as HTMLInputElement).onkeydown = (e) => e.key === "Enter" && (e.preventDefault(), addIssue());
+  if (f.issues.length)
+    issue.append(
+      h(
+        "ul",
+        { class: "issue-list", "aria-label": "Related issues" },
+        ...f.issues.map((u, i) =>
+          h(
+            "li",
+            { class: "issue-item" },
+            h("span", { class: "issue-t" }, u),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "icon-btn",
+                id: "rm-issue-" + i,
+                "aria-label": `Remove ${u}`,
+                title: "Remove",
+                onclick: () => {
+                  f.issues = f.issues.filter((_, j) => j !== i);
+                  render();
+                  document.getElementById(f.issues.length ? "rm-issue-" + Math.min(i, f.issues.length - 1) : "f-issue")?.focus();
+                },
+              },
+              icon("close", 16, 1.8),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  const info = h(
+    "section",
+    { class: "add-info" },
+    h(
+      "button",
+      { type: "button", id: "add-info-btn", class: "add-info-head", "aria-expanded": String(f.infoOpen), "aria-controls": "add-info", onclick: () => ((f.infoOpen = !f.infoOpen), render()) },
+      h("span", { class: "add-info-t" }, h("span", { class: "add-info-title" }, "Additional information", h("span", { class: "opt" }, "(optional)")), h("span", { class: "help" }, "What are we changing? Why are we changing it?")),
+      icon(f.infoOpen ? "chevronUp" : "chevronDown", 16, 1.8),
+    ),
+    f.infoOpen
+      ? h(
+          "div",
+          { class: "add-info-body", id: "add-info" },
+          areaField("f-what", "What are we changing?", f.what, "e.g. 1. The Pay button stays disabled until the form is valid", (v) => (f.what = v), "Markdown works: start a line with 1. for a numbered list or - for bullets."),
+          areaField("f-why", "Why are we changing it?", f.why, "e.g. People drop out when they can't see what is wrong", (v) => (f.why = v)),
+        )
+      : null,
+  );
+
+  const blocked = formBlocked(f);
+  const view = h(
+    "div",
+    { class: "screen" },
+    tabs("docs", switchTab),
+    h(
+      "main",
+      { class: "screen-body form" },
+      heading(1, isNew ? "New doc" : "Edit details"),
+      h("p", { class: "help" }, isNew ? "Name it and describe it. Everything else is optional." : "Change the details of this doc or add new ones."),
+      title,
+      areaField("f-desc", "Description", f.description, "What is this doc about? Who is it for? What is out of scope?", (v) => (f.description = v)),
+      issue,
+      isNew ? startFrom(f) : null,
+      info,
+    ),
+    h(
+      "footer",
+      { class: "screen-footer home" },
+      footerRow(
+        secondaryBtn("Cancel", { onClick: () => closeForm(isNew ? "new-doc-btn" : undefined) }),
+        primaryBtn(isNew ? "Create doc" : "Save changes", { id: "form-submit", onClick: submitForm, disabled: !!blocked, title: blocked || undefined }),
+      ),
+    ),
+  );
+  // Escape cancels, unless it is closing the Start from list.
+  view.onkeydown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".scrim")) return;
+    e.preventDefault();
+    closeForm(isNew ? "new-doc-btn" : undefined);
+  };
+  return view;
+}
+
+/** Start from: select button + listbox (HANDOFF-04 §3, screen 47). */
+function startFrom(f: DocForm): HTMLElement {
+  const close = () => {
+    f.listOpen = false;
+    render();
+    document.getElementById("start-btn")?.focus();
+  };
+  const choose = (l: Layout) => ((f.layout = l), close());
+  const open = (focus: Layout = f.layout) => {
+    f.listOpen = true;
+    render();
+    document.getElementById("opt-" + focus)?.focus();
+  };
+  const current = LAYOUTS.find((l) => l.id === f.layout) as (typeof LAYOUTS)[number];
+  const btn = h(
+    "button",
+    { type: "button", id: "start-btn", class: "select", "aria-haspopup": "listbox", "aria-expanded": String(f.listOpen), "aria-labelledby": "start-l start-btn", onclick: () => (f.listOpen ? close() : open()) },
+    h("span", {}, current.name),
+    icon(f.listOpen ? "chevronUp" : "chevronDown", 16, 1.8),
+  );
+  btn.onkeydown = (e: KeyboardEvent) => {
+    if (!f.listOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) (e.preventDefault(), open());
+  };
+  const list = f.listOpen
+    ? h(
+        "ul",
+        { class: "listbox", role: "listbox", "aria-label": "Start from", id: "start-list" },
+        ...LAYOUTS.map((l, i) => {
+          const on = l.id === f.layout;
+          const o = h(
+            "li",
+            { role: "option", id: "opt-" + l.id, tabindex: "-1", "aria-selected": String(on), class: "option", onclick: () => choose(l.id) },
+            h("span", { class: "option-l" }, on ? icon("tick", 16, 2.2) : h("span", { class: "tick-gap" }), h("span", { class: "option-name" }, l.name)),
+            h("span", { class: "option-d" }, l.desc),
+          );
+          o.onkeydown = (e: KeyboardEvent) => {
+            const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+            if (d) (e.preventDefault(), document.getElementById("opt-" + LAYOUTS[(i + d + LAYOUTS.length) % LAYOUTS.length].id)?.focus());
+            else if (e.key === "Enter" || e.key === " ") (e.preventDefault(), choose(l.id));
+            else if (e.key === "Escape") (e.preventDefault(), close());
+            else if (e.key === "Tab") ((f.listOpen = false), render());
+          };
+          return o;
+        }),
+      )
+    : null;
+  return h(
+    "div",
+    { class: "field select-field" },
+    h("span", { class: "field-l", id: "start-l" }, "Start from"),
+    btn,
+    h("div", { class: "help" }, "Sets up the doc frame in Figma with placeholders to fill in. You can add or duplicate sections later."),
+    list,
+  );
 }
 
 // ---------- 30–35 companion (handoff 03) ----------
@@ -1361,6 +1651,7 @@ const VIEWS: Record<Route, () => Node> = {
   companion: vCompanion,
   settings: vSettings,
   fileSetUp: vFileSetUp,
+  docForm: vDocForm,
 };
 
 // ---------- sync side ----------
@@ -1428,6 +1719,7 @@ function startBuild(why: "status" | "sync" | "zip"): void {
   pending = why;
   S.syncing = why === "sync";
   S.busy = why === "zip" ? "Preparing zip…" : "Converting docs…";
+  S.refreshing = why === "status";
   if (why !== "status") S.notice = null;
   render();
   send({ type: "build", docsFolder: eff().docsFolder });
@@ -1458,6 +1750,7 @@ async function onBuilt(docs: BuiltPayload[], fileKey: string | undefined): Promi
   } finally {
     S.busy = "";
     S.syncing = false;
+    S.refreshing = false;
     render();
   }
 }
@@ -1570,7 +1863,7 @@ async function downloadZip(): Promise<void> {
   const zip = zipSync(entries, { level: 6 });
   const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: "application/zip" }));
   setTimeout(() => URL.revokeObjectURL(url), 60_000); // after the download has started
-  const a = h("a", { href: url, download: "figma-docs.zip" });
+  const a = h("a", { href: url, download: "spud-docs.zip" });
   document.body.append(a);
   a.click();
   a.remove();
@@ -1594,7 +1887,7 @@ window.onmessage = (ev: MessageEvent) => {
     case "docs": {
       S.docs = m.docs;
       if (initialDocs) initialDocs = false;
-      else if (!S.busy && (S.route === "home" || S.route === "settings")) {
+      else if (!S.busy && (S.route === "home" || S.route === "settings" || S.route === "docForm")) {
         const sig = (xs: { docId: string; relPath: string }[]) => xs.map((x) => x.docId + "|" + x.relPath).sort().join(",");
         if (sig(S.docs.filter((d) => !d.duplicate)) !== sig(S.built)) startBuild("status");
         else recomputeDiff();
@@ -1639,6 +1932,7 @@ window.onmessage = (ev: MessageEvent) => {
       if (m.build) {
         S.busy = "";
         S.syncing = false;
+        S.refreshing = false;
         pending = null;
       }
       S.notice = { kind: "error", title: "Something went wrong", body: m.message };

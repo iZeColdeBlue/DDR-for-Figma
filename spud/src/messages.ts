@@ -48,15 +48,35 @@ export type DocInfo = {
   relPath: string;
   /** another frame with the same docId exists and this one looks like the copy */
   duplicate: boolean;
+  /** title layer of a New-doc frame, else the frame name */
+  title: string;
+  details: DocDetails;
 };
+
+/** HANDOFF-04 §7: read from the doc frame's tagged layers, or from `docDetails` plugin data (Mark-as-doc docs). */
+export type DocDetails = {
+  description: string;
+  /** Q-D6: several issues, one table row each; no validation */
+  issues: string[];
+  /** Markdown as typed ("1. …", "- …"); real Figma lists on the canvas (Q-D1) */
+  what: string;
+  why: string;
+};
+export const EMPTY_DETAILS: DocDetails = { description: "", issues: [], what: "", why: "" };
+
+/** HANDOFF-04 §5.3 */
+export type Layout = "standard" | "blank";
+export type NewDoc = DocDetails & { title: string; layout: Layout };
 
 export type SelectionInfo = {
   nodeId: string;
   name: string;
   type: string;
-  /** markable as a Doc (single FRAME/SECTION/COMPONENT, not already a Doc) */
+  /** markable as a Doc (single FRAME/SECTION/COMPONENT, not already a Doc, not inside one) */
   markable: boolean;
   docId?: string;
+  /** inside a doc frame (so not markable) */
+  inDoc?: boolean;
 } | null;
 
 /** Companion tab (handoff 03): per user, all files (clientStorage). */
@@ -91,6 +111,8 @@ export type UIToMain =
   | { type: "listDocs" }
   | { type: "mark" }
   | { type: "reId"; docId: string }
+  | { type: "newDoc"; doc: NewDoc }
+  | { type: "saveDetails"; docId: string; title: string; details: DocDetails }
   | { type: "focus"; docId: string }
   /** docsFolder: the effective folder (personal override or file value) */
   | { type: "build"; docsFolder: string }

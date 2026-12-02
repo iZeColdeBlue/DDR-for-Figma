@@ -48,19 +48,48 @@ function renderBlock(block: Block, model: DocModel, opts: RenderOptions, assets:
       const path = assetPath(opts.docsFolder, opts.relPath, block.nodeId);
       assets.push({ nodeId: block.nodeId, path });
       const rel = relativePath(model.path, path);
-      return `![${escapeAlt(block.alt)}](${encodeUrl(rel)})`;
+      const img = `![${escapeAlt(block.alt)}](${encodeUrl(rel)})`;
+      if (!block.annotations?.length) return img;
+      return img + "\n\n" + (block.annotationList ? annotationList(block.annotations) : annotationTable(block.annotations, false));
     }
+    case "table":
+      return table(block.rows);
   }
+}
+
+// ---------- tables ----------
+
+const cellText = (s: string) => s.trim().split(/\r\n|\n|\r/).map((l) => escapeText(l.trim())).join("<br>").replace(/\|/g, "\\|");
+
+function table(rows: string[][]): string {
+  if (!rows.length) return "";
+  const cols = Math.max(...rows.map((r) => r.length));
+  const line = (r: string[]) => "| " + Array.from({ length: cols }, (_, i) => cellText(r[i] ?? "")).join(" | ") + " |";
+  return [line(rows[0]), "| " + Array(cols).fill("---").join(" | ") + " |", ...rows.slice(1).map(line)].join("\n");
 }
 
 // ---------- annotations ----------
 
-function annotationTable(list: Annotation[]): string {
+/** Under a Screen section's image (HANDOFF-04 §6.5): "1. **Title**: text", numbered as on the canvas. */
+function annotationList(list: Annotation[]): string {
+  return list
+    .map((a, i) => {
+      const n = parseInt(a.n, 10) || i + 1;
+      const text = a.text.trim().split(/\r\n|\n|\r/).map((l) => escapeText(l.trim())).join("\n   ");
+      const title = a.title.trim() ? `**${escapeText(a.title.trim())}**` : "";
+      return `${n}. ` + (title && text ? `${title}: ${text}` : title || text);
+    })
+    .join("\n");
+}
+
+/** Under an image: the table alone. At the end of the doc (objects outside any image): with a heading. */
+function annotationTable(list: Annotation[], heading = true): string {
   // Cells are one line: newlines become <br>, pipes are escaped.
   const cell = (s: string) =>
     s.trim().split(/\r\n|\n|\r/).map((l) => escapeText(l.trim())).join("<br>").replace(/\|/g, "\\|");
   const rows = list.map((a) => `| ${cell(a.n)} | ${cell(a.title)} | ${cell(a.text)} |`);
-  return ["## Annotations", "", "| # | Title | Note |", "| --- | --- | --- |", ...rows].join("\n");
+  const table = ["| # | Title | Note |", "| --- | --- | --- |", ...rows].join("\n");
+  return heading ? "## Annotations\n\n" + table : table;
 }
 
 // ---------- front matter ----------

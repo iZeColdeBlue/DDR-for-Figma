@@ -5,7 +5,7 @@ import type { Block } from "../src/types";
 
 const meta = { docId: "D", path: "docs/x.md", fileKey: "KEY" };
 const run = (root: ReturnType<typeof frame>) => extractDoc(root, meta);
-const plain = (b: Block) => (b.type === "heading" || b.type === "paragraph" ? b.spans.map((s) => s.text).join("") : b.type === "list" ? b.items.map((i) => i.map((s) => s.text).join("")) : b.alt);
+const plain = (b: Block) => (b.type === "heading" || b.type === "paragraph" ? b.spans.map((s) => s.text).join("") : b.type === "list" ? b.items.map((i) => i.map((s) => s.text).join("")) : b.type === "image" ? b.alt : b.rows.map((r) => r.join("|")).join("/"));
 
 beforeEach(resetIds);
 
@@ -18,6 +18,14 @@ describe("model basics", () => {
   it("carries the root's annotations into the model", () => {
     const annotations = [{ n: "01", title: "CTA", text: "Brand blue on hover" }];
     expect(run({ ...frame("Doc", []), annotations }).annotations).toEqual(annotations);
+  });
+  it("puts an annotation under the image that contains its object", () => {
+    const screen = { ...shape("Screen"), id: "S" };
+    const on = { n: "01", title: "CTA", text: "", path: ["btn", "S"] };
+    const off = { n: "02", title: "Loose", text: "", path: ["x"] };
+    const m = run({ ...frame("Doc", [screen]), annotations: [on, off] });
+    expect(m.blocks[0]).toMatchObject({ type: "image", nodeId: "S", annotations: [on] });
+    expect(m.annotations).toEqual([off]);
   });
 });
 

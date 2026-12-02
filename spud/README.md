@@ -1,4 +1,4 @@
-# Figma Docs Sync (MVP)
+# Spud (MVP)
 
 A Figma plugin that turns frames on the canvas into Markdown documentation and syncs them to a GitHub
 repo. Mark a frame as a **Doc**, press **Sync**, and one commit updates only the files that changed.
@@ -25,7 +25,7 @@ npm run build        # -> dist/code.js and dist/ui.html
 1. Open the **Figma desktop app** (development plugins need it).
 2. Menu → **Plugins → Development → Import plugin from manifest…**
 3. Choose `manifest.json` in this folder.
-4. Run it via **Plugins → Development → Figma Docs Sync**.
+4. Run it via **Plugins → Development → Spud**.
 
 `manifest.json` has no `id`. Figma assigns one on import/publish; if the import dialog asks for one, add
 any id it suggests.

@@ -99,6 +99,12 @@ describe("annotations", () => {
   it("keeps cells on one line and escapes pipes and Markdown", () => {
     expect(md([{ n: "01", title: "a | b", text: "line *1*\nline 2" }])).toContain("| 01 | a \\| b | line \\*1\\*<br>line 2 |");
   });
+  it("puts an image's annotations right below it, without a heading", () => {
+    const model: DocModel = { ...withImages, blocks: [{ type: "image", alt: "Screen", nodeId: "1:2", annotations: [{ n: "01", title: "CTA", text: "Hover" }] }] };
+    const out = renderDoc(model, { docsFolder: "docs", relPath: "buttons.md" }).markdown;
+    expect(out).toMatch(/!\[Screen\]\([^)]+\)\n\n\| # \| Title \| Note \|\n\| --- \| --- \| --- \|\n\| 01 \| CTA \| Hover \|/);
+    expect(out).not.toContain("## Annotations");
+  });
   it("no section without annotations", () => {
     expect(md([])).not.toContain("Annotations");
     expect(md(undefined)).not.toContain("Annotations");

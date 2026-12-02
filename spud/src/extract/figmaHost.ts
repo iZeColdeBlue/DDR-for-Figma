@@ -1,10 +1,11 @@
 // The ONLY place that touches the `figma` global (blueprint §4). Everything here is Figma I/O:
 // plugin data, clientStorage, selection, snapshotting nodes into NodeLike, PNG export, UI messaging.
 import type { NodeLike, TextSegmentLike } from "./nodeLike";
-import { DEFAULT_FILE_CONFIG, DEFAULT_USER_CONFIG, type DocInfo, type FileConfig, type MainToUI, type SelectionInfo, type UIToMain, type UserConfig } from "../messages";
+import { DEFAULT_FILE_CONFIG, DEFAULT_USER_CONFIG, type DocDetails, type DocInfo, type NewDoc, type FileConfig, type MainToUI, type SelectionInfo, type UIToMain, type UserConfig } from "../messages";
 import { slugify, uniqueRelPath } from "../paths";
 import { uuid } from "../uuid";
-import { annotationsIn } from "./companionHost";
+import { annotationsIn, exportWithOutlines, isPluginNode } from "./companionHost";
+import { PD as DOC, buildDocFrame, fixSectionIds, insideDoc, isBuilt, readDetails, roleOf, sectionOf, syncHints, writeDetails } from "./docHost";
 
 const PD = { docId: "fds.docId", relPath: "fds.relPath", nodeId: "fds.nodeId" } as const;
 /** Storage keys. File config: figma.root plugin data. Token + per-file user state: clientStorage. */
@@ -109,7 +110,9 @@ export const host = {
           relPath = uniqueRelPath(slugify(n.name) + ".md", out.map((o) => o.relPath));
           n.setPluginData(PD.relPath, relPath);
         }
-        out.push({ docId, nodeId: n.id, name: n.name, page: pageOf(n), relPath, duplicate });
+        fixSectionIds(n);
+        if (n.type === "FRAME") syncHints(n);
+        out.push({ docId, nodeId: n.id, name: n.name, page: pageOf(n), relPath, duplicate, ...readDetails(n) });
       }
     }
     return out;
@@ -124,8 +127,9 @@ export const host = {
       nodeId: n.id,
       name: n.name,
       type: n.type,
-      markable: isDocType(n.type) && !docId,
+      markable: isDocType(n.type) && !docId && !insideDoc(n, PD.docId),
       docId: docId || undefined,
+      inDoc: insideDoc(n, PD.docId) || undefined,
     };
   },
 
@@ -135,12 +139,24 @@ export const host = {
     const n = sel[0];
     if (!isDocType(n.type)) throw new Error("Select a frame (or section / component) to mark as a Doc.");
     if (n.getPluginData(PD.docId)) throw new Error("This frame is already a Doc.");
-    const docId = uuid();
-    const relPath = uniqueRelPath(slugify(n.name) + ".md", takenRelPaths);
-    n.setPluginData(PD.docId, docId);
-    n.setPluginData(PD.relPath, relPath);
-    n.setPluginData(PD.nodeId, n.id);
-    return { docId, relPath };
+    if (insideDoc(n, PD.docId)) throw new Error("This frame is inside a doc.");
+    return markNode(n, takenRelPaths);
+  },
+
+  /** New doc (HANDOFF-04 §5.1): build the frame, mark it, select it and zoom to it. */
+  async newDoc(d: NewDoc, takenRelPaths: string[]): Promise<void> {
+    const frame = await buildDocFrame(d);
+    markNode(frame, takenRelPaths);
+    figma.currentPage.selection = [frame];
+    figma.viewport.scrollAndZoomIntoView([frame]);
+  },
+
+  /** Edit details → Save (§7). A new title also moves the file on the next sync (Q-D7). */
+  async saveDetails(docId: string, title: string, details: DocDetails, takenRelPaths: string[]): Promise<void> {
+    const n = findDocNode(docId);
+    const renamed = (isBuilt(n) ? readDetails(n).title : n.name) !== title;
+    await writeDetails(n as FrameNode, title, details); // a Mark-as-doc doc of any type only gets plugin data
+    if (renamed) n.setPluginData(PD.relPath, uniqueRelPath(slugify(title) + ".md", takenRelPaths));
   },
 
   async reId(nodeId: string, takenRelPaths: string[]): Promise<void> {
@@ -161,18 +177,29 @@ export const host = {
   async snapshot(nodeId: string): Promise<NodeLike> {
     const n = (await figma.getNodeByIdAsync(nodeId)) as SceneNode | null;
     if (!n) throw new Error("Frame not found (was it deleted?).");
+    if (n.type === "FRAME") syncHints(n);
     const root = await snapshotNode(n, true, new Map());
     const annotations = await annotationsIn(n);
     if (annotations.length) root.annotations = annotations;
+    if (!isBuilt(n) && n.getPluginData(DOC.details)) root.details = readDetails(n).details;
     return root;
   },
 
   async exportPng(nodeId: string): Promise<Uint8Array> {
     const n = (await figma.getNodeByIdAsync(nodeId)) as SceneNode | null;
     if (!n || !("exportAsync" in n)) throw new Error("node not found");
-    return n.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: 2 } });
+    return exportWithOutlines(n, { format: "PNG", constraint: { type: "SCALE", value: 2 } });
   },
 };
+
+function markNode(n: SceneNode, takenRelPaths: string[]): { docId: string; relPath: string } {
+  const docId = uuid();
+  const relPath = uniqueRelPath(slugify(n.name) + ".md", takenRelPaths);
+  n.setPluginData(PD.docId, docId);
+  n.setPluginData(PD.relPath, relPath);
+  n.setPluginData(PD.nodeId, n.id);
+  return { docId, relPath };
+}
 
 function findDocNode(docId: string): SceneNode {
   const n = figma.root.findAllWithCriteria({ types: [...DOC_TYPES], pluginData: { keys: [PD.docId] } }).find(
@@ -200,7 +227,8 @@ function hasVisiblePaint(n: SceneNode): boolean {
   return false;
 }
 
-async function snapshotNode(n: SceneNode, isRoot: boolean, styleNames: Map<string, string>): Promise<NodeLike> {
+/** `inSection`: inside a doc-builder section (HANDOFF-04 §6), which is read whole, painted table cells included. */
+async function snapshotNode(n: SceneNode, isRoot: boolean, styleNames: Map<string, string>, inSection = false): Promise<NodeLike> {
   const base: NodeLike = {
     id: n.id,
     name: n.name,
@@ -213,15 +241,24 @@ async function snapshotNode(n: SceneNode, isRoot: boolean, styleNames: Map<strin
     hasVisiblePaint: isRoot ? false : hasVisiblePaint(n),
   };
   if ("layoutMode" in n && (n.layoutMode === "HORIZONTAL" || n.layoutMode === "VERTICAL")) base.layoutMode = n.layoutMode;
+  const role = roleOf(n);
+  const section = sectionOf(n);
+  const placeholder = n.getPluginData(DOC.placeholder);
+  if (role) base.role = role;
+  if (section) base.section = section;
+  if (placeholder) base.placeholder = placeholder;
+  const deep = inSection || !!section;
 
   if (n.type === "TEXT") {
     base.segments = await textSegments(n, styleNames);
-  } else if ((isRoot || ((n.type === "FRAME" || n.type === "GROUP" || n.type === "SECTION") && !base.hasVisiblePaint)) && "children" in n) {
-    // Only transparent containers are ever descended into; everything else becomes one image.
+  } else if ((isRoot || deep || ((n.type === "FRAME" || n.type === "GROUP" || n.type === "SECTION") && !base.hasVisiblePaint)) && "children" in n) {
+    // Only transparent containers (and sections) are descended into; everything else becomes one image.
     const kids: NodeLike[] = [];
     for (const c of n.children) {
       if (!c.visible || c.name.startsWith("_")) continue; // skipped by rule 5; no need to read them
-      kids.push(await snapshotNode(c, false, styleNames));
+      if (isPluginNode(c)) continue; // Companion cards, outlines and arrows: outlines go into the screen's image, cards into the table
+      // A Screen slot is exported whole as one image: its content only needs to exist, not be read.
+      kids.push(role === "slot" ? { id: c.id, name: c.name, type: c.type, visible: true, x: c.x, y: c.y, width: c.width, height: c.height, hasVisiblePaint: true } : await snapshotNode(c, false, styleNames, deep));
     }
     base.children = kids;
   }

@@ -15,5 +15,5 @@ code.js
 .claude/
 
 # Local dev notes (kept on disk, not published)
-figma-docs-sync/REPORT.md
-figma-docs-sync/PLAN-settings-split.md
+spud/REPORT.md
+spud/PLAN-settings-split.md

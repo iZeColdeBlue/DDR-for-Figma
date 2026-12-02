@@ -47,6 +47,7 @@ export async function buildDoc(input: BuildInput): Promise<BuiltDoc> {
       png.set(b.nodeId, bytes);
       kept.push(b);
     } catch (e) {
+      if (b.annotations) (model.annotations ??= []).push(...b.annotations); // keep them, at the end
       warnings.push(`Skipped image "${b.alt}": could not export (${e instanceof Error ? e.message : String(e)}).`);
     }
   }

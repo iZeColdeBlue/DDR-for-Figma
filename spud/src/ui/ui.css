@@ -189,7 +189,21 @@ code, .mono { font-family: var(--font-mono); }
 .doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); }
 .doc-name { font: 500 13px/20px var(--font-sans); color: var(--text); word-break: break-all; }
 .doc-row { display: flex; justify-content: space-between; gap: var(--space-2); min-width: 0; }
-.doc-details { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); }
+.doc-details { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); }
+.doc-desc { font: 400 12px/18px var(--font-sans); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.list-tools { display: flex; align-items: center; gap: var(--space-3); flex: none; }
+.list-tools .link { white-space: nowrap; }
+.icon-btn.hdr { margin: 0; color: var(--text); }
+.icon-btn.hdr:hover { background: var(--surface-2); }
+.icon-btn.hdr[aria-busy="true"] { cursor: progress; }
+/* HANDOFF-04 §4.3 detail rows */
+.detail { display: flex; flex-direction: column; gap: 2px; }
+.detail-v { font: 400 12px/18px var(--font-sans); color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }
+.detail-v > span { display: flex; flex-direction: column; }
+.detail-link { color: var(--secondary); text-decoration: underline; word-break: break-all; }
+.detail-link:hover { color: var(--secondary-hover); }
+.small-muted { font: 400 12px/18px var(--font-sans); color: var(--muted); }
+.doc-details > .btn { height: var(--control-sm); width: auto; align-self: flex-start; }
 .frame-link {
   display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; align-self: flex-start;
   font: 500 12px/20px var(--font-sans); color: var(--secondary); text-decoration: underline;
@@ -217,7 +231,45 @@ code, .mono { font-family: var(--font-mono); }
 .btn.btn-pad { width: auto; padding: 0 var(--space-6); }
 .screen-footer.home { gap: var(--space-4); }
 .screen-footer.home .btn-row { gap: var(--space-3); }
-.screen-footer.home.empty-footer .btn-row { gap: var(--space-2); }
+.btn-row.pair > .btn { flex: 1; white-space: nowrap; }
+.btn-row.pair.mark-off > .btn:first-child { flex: 1.4; }
+
+/* ---------- New doc / Edit details (handoff 04: 44-48) ---------- */
+.form .area { padding: var(--space-2) var(--space-3); height: 76px; }
+#f-issue { font: 400 12px/18px var(--font-mono); }
+.issue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.issue-item {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--control-md);
+  padding: 0 var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.issue-t { font: 400 12px/18px var(--font-mono); color: var(--text); word-break: break-all; padding: var(--space-2) 0; }
+.issue-item .icon-btn { margin: 0 -8px 0 0; }
+.select-field { position: relative; }
+.select {
+  width: 100%; height: var(--control-md); display: flex; align-items: center; justify-content: space-between; padding: 0 var(--space-3);
+  background: var(--surface-2); border: 1px solid var(--muted); border-radius: var(--radius-sm); color: var(--text); font: 400 13px/20px var(--font-sans); cursor: pointer;
+}
+.select .icon { color: var(--muted); }
+.listbox {
+  position: absolute; left: 0; right: 0; top: 64px; z-index: 3; margin: 0; padding: var(--space-1); list-style: none;
+  background: var(--surface-2); border: 1px solid var(--muted); border-radius: var(--radius-md); display: flex; flex-direction: column;
+}
+.option { display: flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-2); border-radius: var(--radius-sm); color: var(--text); cursor: pointer; }
+.option[aria-selected="true"] { background: var(--surface); }
+.option:hover { background: var(--surface); }
+.option-l { display: flex; align-items: center; gap: var(--space-2); flex: 1; }
+.option-name { font: 500 13px/20px var(--font-sans); }
+.option-d { font: 400 12px/18px var(--font-sans); color: var(--muted); }
+.tick-gap { width: 16px; height: 16px; flex: none; }
+.add-info { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; flex: none; }
+.add-info-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 56px; width: 100%; padding: var(--space-2) var(--space-3);
+  background: none; border: 0; border-radius: var(--radius-md); color: var(--text); text-align: left; cursor: pointer;
+}
+.add-info-head .icon { color: var(--muted); }
+.add-info-t { display: flex; flex-direction: column; }
+.add-info-title { font: 600 13px/20px var(--font-sans); color: var(--text); }
+.add-info-body { padding: var(--space-1) var(--space-3) var(--space-3); display: flex; flex-direction: column; gap: var(--space-4); }
 
 /* ---------- settings (handoff 02: 23-25) ---------- */
 .settings { gap: var(--space-8); }

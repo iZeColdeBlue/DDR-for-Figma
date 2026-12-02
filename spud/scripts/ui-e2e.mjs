@@ -20,9 +20,9 @@ const gh = new FakeGitHub();
 const intro = text("Intro", [seg("Use buttons to trigger actions.")], { y: 50 });
 const img = shape("Primary button", { type: "INSTANCE", y: 100 });
 const docs = [
-  { docId: "doc-buttons", name: "Buttons", relPath: "buttons.md", nodeId: "10:1", page: "Page 1", duplicate: false,
+  { docId: "doc-buttons", name: "Buttons", relPath: "buttons.md", nodeId: "10:1", page: "Page 1", duplicate: false, title: "Doc", details: { description: "", issues: [], what: "", why: "" },
     snap: frame("Buttons", [text("T", [seg("Buttons", { fontSize: 32 })], { y: 0 }), intro, img], { id: "10:1" }) },
-  { docId: "doc-voice", name: "Voice", relPath: "voice.md", nodeId: "20:1", page: "Page 1", duplicate: false,
+  { docId: "doc-voice", name: "Voice", relPath: "voice.md", nodeId: "20:1", page: "Page 1", duplicate: false, title: "Doc", details: { description: "", issues: [], what: "", why: "" },
     snap: frame("Voice", [text("T", [seg("Voice", { fontSize: 32 })], { y: 0 }), text("L", [seg("Be clear\nBe kind", { list: "UNORDERED" })], { y: 50 })], { id: "20:1" }) },
 ];
 const png = async (id) => new TextEncoder().encode(`PNG[${id}]`.padEnd(64, "."));

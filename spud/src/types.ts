@@ -12,10 +12,26 @@ export type Block =
   | { type: "heading"; level: 1 | 2 | 3 | 4; spans: Span[] }
   | { type: "paragraph"; spans: Span[] }
   | { type: "list"; ordered: boolean; items: Span[][] }
-  | { type: "image"; alt: string; nodeId: string };
+  | {
+      type: "image";
+      alt: string;
+      nodeId: string;
+      /** annotations on objects in this image, rendered below it */
+      annotations?: Annotation[];
+      /** Screen section (HANDOFF-04 §6.5): annotations as a numbered list instead of a table */
+      annotationList?: boolean;
+    }
+  /** first row is the header */
+  | { type: "table"; rows: string[][] };
 
 /** A Companion annotation on an object inside the Doc frame; `n` is its canvas number, e.g. "01". */
-export type Annotation = { n: string; title: string; text: string };
+export type Annotation = {
+  n: string;
+  title: string;
+  text: string;
+  /** ids from the annotated object up to (not including) the Doc frame; places the annotation under its image */
+  path?: string[];
+};
 
 export type DocModel = {
   docId: string; // stable UUID stored in plugin data on the frame

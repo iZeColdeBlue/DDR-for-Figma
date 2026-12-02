@@ -1,6 +1,7 @@
 // Plugin main thread: orchestration only. All Figma access goes through `host` (src/extract/figmaHost.ts).
 import { host } from "./extract/figmaHost";
 import * as companion from "./extract/companionHost";
+import { watchHints } from "./extract/docHost";
 import { buildDoc } from "./build";
 import { normalizeFolder } from "./paths";
 import type { BuiltPayload, DocInfo, UIToMain } from "./messages";
@@ -62,7 +63,7 @@ async function handle(m: UIToMain): Promise<void> {
       host.post({ type: "config", ...(await host.loadConfig()) });
       host.post({ type: "companion", ...(await companion.loadCompanion(host.fileId())) });
       await refreshDocs(); // loads all pages, which documentchange needs
-      if (!started) ((started = true), companion.start(postError));
+      if (!started) ((started = true), companion.start(postError), watchHints(postError));
       postSelection();
       if (docs.length && (await host.migrateLegacyFile())) host.post({ type: "config", ...(await host.loadConfig()) });
       return;
@@ -82,6 +83,21 @@ async function handle(m: UIToMain): Promise<void> {
       await host.markSelection(docs.map((d) => d.relPath));
       await refreshDocs();
       postSelection();
+      return;
+    }
+    case "newDoc": {
+      await refreshDocs();
+      await host.newDoc(m.doc, docs.map((d) => d.relPath));
+      await refreshDocs();
+      postSelection();
+      host.post({ type: "announce", text: "Doc created" });
+      return;
+    }
+    case "saveDetails": {
+      await refreshDocs();
+      await host.saveDetails(m.docId, m.title, m.details, docs.filter((d) => d.docId !== m.docId).map((d) => d.relPath));
+      await refreshDocs();
+      host.post({ type: "announce", text: "Details saved" });
       return;
     }
     case "reId": {

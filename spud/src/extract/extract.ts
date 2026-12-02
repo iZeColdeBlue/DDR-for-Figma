@@ -1,6 +1,7 @@
 // extract rules (blueprint §5), applied to a NodeLike tree. Pure: no `figma` global.
-import type { Block, DocModel, Span } from "../types";
+import type { Annotation, Block, DocModel, Span } from "../types";
 import type { NodeLike, TextSegmentLike } from "./nodeLike";
+import { mdToBlocks } from "./mdLines";
 
 export type ExtractMeta = {
   docId: string;
@@ -17,15 +18,23 @@ export function isSkipped(n: NodeLike): boolean {
 }
 
 export function extractDoc(root: NodeLike, meta: ExtractMeta): DocModel {
-  const items = collectItems(root); // reading-ordered leaf items
+  const items = collectItems(root, { title: root.name, screens: 0 }); // reading-ordered leaf items
   const sizes = fontSizeRanks(items);
   const blocks: Block[] = [];
   for (const it of items) {
-    if (it.kind === "image") {
-      blocks.push({ type: "image", alt: it.node.name, nodeId: it.node.id });
-    } else {
-      pushTextBlocks(blocks, it.node, sizes);
-    }
+    if (it.kind === "image") blocks.push({ type: "image", alt: it.alt ?? it.node.name, nodeId: it.node.id, ...(it.alt ? { annotationList: true } : {}) });
+    else if (it.kind === "text") pushTextBlocks(blocks, it.node, sizes);
+    else if (it.kind === "heading") blocks.push({ type: "heading", level: it.level, spans: [{ text: textOf(it.node).trim() }] });
+    else if (it.kind === "body") pushTextBlocks(blocks, it.node, NO_HEADINGS);
+    else blocks.push(tableBlock(it.node));
+  }
+  if (root.details) addDetails(blocks, root.details);
+  // Each annotation goes under the image that contains its object; the rest go at the end.
+  const rest: Annotation[] = [];
+  for (const a of root.annotations ?? []) {
+    const img = blocks.find((b): b is Extract<Block, { type: "image" }> => b.type === "image" && !!a.path?.includes(b.nodeId));
+    if (img) (img.annotations ??= []).push(a);
+    else rest.push(a);
   }
   return {
     docId: meta.docId,
@@ -33,22 +42,87 @@ export function extractDoc(root: NodeLike, meta: ExtractMeta): DocModel {
     path: meta.path,
     figma: { fileKey: meta.fileKey, nodeId: root.id },
     blocks,
-    ...(root.annotations?.length ? { annotations: root.annotations } : {}),
+    ...(rest.length ? { annotations: rest } : {}),
   };
+}
+
+// ---------- doc builder sections (HANDOFF-04 §6) ----------
+
+const NO_HEADINGS = { body: 0, larger: [] as number[] };
+const textOf = (n: NodeLike): string => (n.segments ?? []).map((s) => s.text).join("");
+const flatten = (n: NodeLike): NodeLike[] => [n, ...(n.children ?? []).flatMap(flatten)];
+
+/** Left out of the file (Q-D4): a Screen with an empty slot, or a section whose placeholders are all untouched. */
+function placeholderOnly(section: NodeLike): boolean {
+  const nodes = flatten(section);
+  if (section.section === "screen") return !nodes.some((n) => n.role === "slot" && n.children?.length);
+  const ph = nodes.filter((n) => n.placeholder !== undefined);
+  return ph.length > 0 && ph.every((n) => textOf(n).trim() === n.placeholder);
+}
+
+/** Rows = the table's children in order, cells = each row's text, placeholders kept as typed (Q-D5). */
+function tableBlock(table: NodeLike): Block {
+  const cellText = (c: NodeLike) => flatten(c).filter((n) => n.type === "TEXT" && !isSkipped(n)).map(textOf).join(" ").trim();
+  const rows = orderChildren(table)
+    .filter((r) => !isSkipped(r))
+    .map((r) => (r.type === "TEXT" ? [textOf(r)] : orderChildren(r).filter((c) => !isSkipped(c)).map(cellText)));
+  return { type: "table", rows: rows.filter((r) => r.length) };
+}
+
+export const WHAT = "What are we changing?";
+export const WHY = "Why are we changing it?";
+
+/** Mark-as-doc details (§7, Q-D9): description and issues under the title, What/Why at the end. */
+function addDetails(blocks: Block[], d: NonNullable<NodeLike["details"]>): void {
+  const top: Block[] = mdToBlocks(d.description);
+  if (d.issues.length) top.push({ type: "table", rows: [["Link", "URL"], ...d.issues.map((i) => ["Issue", i])] });
+  blocks.splice(blocks[0]?.type === "heading" && blocks[0].level === 1 ? 1 : 0, 0, ...top);
+  for (const [q, md] of [[WHAT, d.what], [WHY, d.why]] as const)
+    if (md.trim()) blocks.push({ type: "heading", level: 2, spans: [{ text: q }] }, ...mdToBlocks(md));
 }
 
 // ---------- reading order & container flattening ----------
 
-type Item = { kind: "text" | "image"; node: NodeLike };
+type Item =
+  | { kind: "text" | "body" | "table"; node: NodeLike }
+  | { kind: "image"; node: NodeLike; /** Screen slot: "<doc title> screen <n>" */ alt?: string }
+  | { kind: "heading"; level: 1 | 2; node: NodeLike };
+type Ctx = { title: string; screens: number };
 
-function collectItems(container: NodeLike): Item[] {
+function collectItems(container: NodeLike, ctx: Ctx): Item[] {
   const out: Item[] = [];
   for (const child of orderChildren(container)) {
     if (isSkipped(child)) continue;
+    if (child.section) {
+      if (!placeholderOnly(child)) out.push(...collectItems(child, ctx));
+      continue;
+    }
+    switch (child.role) {
+      case "title":
+        out.push({ kind: "heading", level: 1, node: child });
+        continue;
+      case "heading":
+        out.push({ kind: "heading", level: 2, node: child });
+        continue;
+      case "description":
+      case "what":
+      case "why":
+      case "body":
+        out.push({ kind: "body", node: child });
+        continue;
+      case "table":
+        out.push({ kind: "table", node: child });
+        continue;
+      case "slot":
+        if (child.children?.length) out.push({ kind: "image", node: child, alt: `${ctx.title} screen ${++ctx.screens}` });
+        continue;
+      case "annotations":
+        continue; // its cards come out as the list under the screen
+    }
     if (child.type === "TEXT") {
       out.push({ kind: "text", node: child });
     } else if (CONTAINER_TYPES.has(child.type) && !child.hasVisiblePaint) {
-      out.push(...collectItems(child)); // transparent container: recurse
+      out.push(...collectItems(child, ctx)); // transparent container: recurse
     } else {
       out.push({ kind: "image", node: child }); // rule 4: anything else becomes an image
     }

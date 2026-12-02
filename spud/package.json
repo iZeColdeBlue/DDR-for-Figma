@@ -1,5 +1,5 @@
 {
-  "name": "figma-docs-sync",
+  "name": "spud",
   "version": "0.1.0",
   "private": true,
   "description": "Figma plugin: turn doc frames into Markdown and sync them to a GitHub repo (MVP)",
