@@ -27,8 +27,6 @@ npm run build        # -> dist/code.js and dist/ui.html
 3. Choose `manifest.json` in this folder.
 4. Run it via **Plugins → Development → Spud**.
 
-`manifest.json` has no `id`. Figma assigns one on import/publish; if the import dialog asks for one, add
-any id it suggests.
 
 ## Create the GitHub token (fine-grained, single repo)
 
