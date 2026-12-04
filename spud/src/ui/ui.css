@@ -147,8 +147,6 @@ code, .mono { font-family: var(--font-mono); }
 .logo { width: 72px; height: 72px; border-radius: 12px; background: var(--blue-thesis); display: flex; align-items: center; justify-content: center; font: 600 34px/40px var(--font-mono); letter-spacing: -0.04em; color: var(--text); }
 .splash-text { display: flex; flex-direction: column; gap: var(--space-2); align-items: center; text-align: center; }
 .splash-text .lead { max-width: 320px; }
-.features { display: flex; flex-direction: column; gap: var(--space-3); width: 100%; max-width: 300px; margin: 0; padding: 0; list-style: none; }
-.features li { display: flex; gap: var(--space-3); align-items: center; }
 .splash-footer { flex: none; padding: var(--space-4) var(--space-5) var(--space-6); display: flex; flex-direction: column; gap: var(--space-1); }
 .choice { gap: var(--space-3); }
 .need { flex-direction: row; gap: var(--space-3); align-items: flex-start; }
@@ -156,7 +154,7 @@ code, .mono { font-family: var(--font-mono); }
 .need > div { display: flex; flex-direction: column; gap: var(--space-1); }
 
 /* ---------- guide layout ---------- */
-.ghwin { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+.ghwin { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; }
 .ghwin-bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-2); }
 .dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--muted); }
 .ghwin-url { font: 400 11px/16px var(--font-mono); color: var(--text); margin-left: var(--space-1); }
@@ -299,7 +297,7 @@ code, .mono { font-family: var(--font-mono); }
 .disc { fill: var(--accent); }
 .tick { stroke: var(--on-accent); }
 .banner-strip { color: var(--on-accent); }
-.features .icon, .card-title .icon { color: var(--text); }
+.card-title .icon { color: var(--text); }
 .row-link .icon:last-child, .status .icon { color: var(--muted); }
 .status.warn .icon { color: var(--warning); }
 

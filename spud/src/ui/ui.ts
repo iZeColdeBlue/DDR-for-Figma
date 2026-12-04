@@ -310,13 +310,12 @@ function vSplash() {
       "main",
       { class: "splash" },
       h("div", { class: "logo", role: "img", "aria-label": "Plugin logo (placeholder)" }, h("span", { "aria-hidden": "true" }, "##")),
-      h("div", { class: "splash-text" }, heading(1, "Spud"), h("p", { class: "lead" }, "Turn frames into Markdown docs and keep them in step with your repository.")),
       h(
-        "ul",
-        { class: "features" },
-        h("li", {}, icon("doc", 18, 1.7), "Mark any frame as a doc"),
-        h("li", {}, icon("download", 18, 1.7), "Get it as a Markdown file"),
-        h("li", {}, icon("cloud", 18, 1.7), "Sync every doc to GitHub"),
+        "div",
+        { class: "splash-text" },
+        heading(1, "Spud"),
+        h("p", { class: "lead" }, "Create handovers and documentation faster."),
+        h("p", { class: "lead" }, "Turn frames into Markdown docs and keep them in step with your repository."),
       ),
     ),
     h(
@@ -355,8 +354,8 @@ function vChoice() {
 
 // ---------- 03 what you'll need ----------
 function vNeed() {
-  const item = (n: string, title: string, text: string) =>
-    h("li", { class: "card need" }, h("span", { class: "need-n", "aria-hidden": "true" }, n), h("div", {}, h("h2", { class: "title3", style: "margin:0" }, title), h("p", { class: "lead" }, text)));
+  const item = (n: string, title: string, text?: string) =>
+    h("li", { class: "card need" }, h("span", { class: "need-n", "aria-hidden": "true" }, n), h("div", {}, h("h2", { class: "title3", style: "margin:0" }, title), text && h("p", { class: "lead" }, text)));
   return screen({
     bodyTop: true,
     body: [
@@ -364,7 +363,7 @@ function vNeed() {
       h(
         "ol",
         { style: "margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:16px" },
-        item("01", "A GitHub account", "A free home on github.com. It stores everything you sync."),
+        item("01", "A GitHub account"),
         item("02", "A repository", "A folder on GitHub that keeps every version of your docs. "),
         item("03", "An access token", "A password-like key. It lets this plugin write to your repository, and nothing else."),
       ),
@@ -412,7 +411,12 @@ function vRepo() {
         ],
         { label: "Create repository" },
       ),
-      steps(["On GitHub, choose + then New repository", h("span", {}, "Name it, for example ", code("design-docs"), ", and create it"), "Copy the page address from your browser"]),
+      steps([
+        "On GitHub, click + (Create new) at the top right, next to your profile picture, then New repository",
+        h("span", {}, "Name it, for example ", code("design-docs"), ". As description you can write: Test repository, can be deleted later"),
+        "Set visibility to Private. Leave README, .gitignore and license off, and everything else as it is",
+        "Click Create repository, then copy the page address from your browser",
+      ]),
       extLink("Full guide with screenshots", LINKS.guideRepo),
     ],
     footer: [
@@ -431,21 +435,23 @@ function vToken() {
       heading(2, "Create an access token"),
       h("p", { class: "lead" }, "The plugin needs a key to write to your repository. Create a fine-grained token that can only touch that repo."),
       ghWindow("github.com/settings/personal-access-tokens/new", [
-        { label: "Token name", value: "Spud", badge: 1 },
-        { label: "Repo access", value: "Only select repositories", ring: true, badge: 2 },
-        { label: "Contents", value: "Read and write", ring: true, badge: 3 },
-        { label: "Expiration", value: "90 days" },
+        { label: "Token name", value: "Figma access token", badge: 2 },
+        { label: "Expiration", value: "7 days", badge: 2 },
+        { label: "Repo access", value: "Only select repositories", ring: true, badge: 3 },
+        { label: "Contents", value: "Read and write", ring: true, badge: 4 },
       ]),
       steps(
         [
-          "GitHub Settings, Developer settings, Fine-grained tokens, Generate new token",
-          "Repository access: Only select repositories, then pick your repo",
-          "Permissions: Contents, Read and write",
-          "Generate the token and copy it. GitHub shows it only once.",
+          "On GitHub, click your profile picture (top right), then Settings. Open Credentials, then Fine-grained personal access tokens, then Generate new token. Confirm it's you if GitHub asks",
+          h("span", {}, "Name it, for example ", code("Figma access token"), ", and set an expiration, for example 7 days for a test"),
+          "Repository access: Only select repositories, then pick the repository you created",
+          "Permissions: click Add permission (top right), search Contents, add it, then set its access to Read and write",
+          "Click Generate token, confirm in the pop-up, and copy the token. GitHub shows it only once.",
         ],
         true,
       ),
       extLink("Full guide with screenshots", LINKS.guideToken),
+      banner({ kind: "info", title: "Only saved on your device", body: "Your access token stays on this computer. It is never saved in the Figma file." }, onBannerAction),
     ],
     footer: [
       field({ id: "token", label: "Fine-grained token", type: "password", required: true, value: S.draft.token, placeholder: "•••••••••••••••••••", onInput: (v) => ((S.draft.token = v), p.update()) }),
@@ -583,15 +589,15 @@ function vBranch() {
       ghWindow(
         (({ owner, repo }) => repoLink(owner, repo))(parseRepoLink(S.draft.link) ?? { owner: "your-name", repo: "design-docs" }),
         [
-          { label: "Branch menu", value: "⎇ main ▾", ring: true, badge: 1 },
+          { label: "Branches", value: "⎇ Branches", ring: true, badge: 1 },
           { label: "New branch", value: "design-docs", ring: true, badge: 2 },
         ],
         { label: "Create branch" },
         "Schematic of the GitHub page: your repository, branch menu",
       ),
       steps([
-        "Open your repository on GitHub and click the branch menu, it says main",
-        h("span", {}, "Type a name, for example ", code("design-docs")),
+        h("span", {}, "Open your repository on GitHub and click ", h("span", { style: "display:inline-flex;vertical-align:-2px" }, icon("branch", 14, 1.7)), " Branches at the top, right next to the button that says main"),
+        h("span", {}, "Click New branch, give it a name, for example ", code("design-docs"), ", and create it"),
         "Type the same name in the field below. Skipping GitHub is fine too: a new name is created on your first sync",
       ]),
       extLink("Full guide with screenshots", LINKS.guideBranch),
