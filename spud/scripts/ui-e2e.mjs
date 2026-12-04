@@ -48,7 +48,7 @@ await page.exposeFunction("__toMain", async (m) => {
   if (m.type === "init") {
     await toUI({ type: "settings", settings });
     await toUI({ type: "docs", docs: docs.map(({ snap, ...d }) => d), fileKey: "FILEKEY1234" });
-    await toUI({ type: "selection", selection: { nodeId: "30:1", name: "New frame", type: "FRAME", markable: true } });
+    await toUI({ type: "selection", selection: { nodeId: "30:1", name: "New frame", type: "FRAME", markable: true }, counts: { objects: 1, frames: 1 } });
   } else if (m.type === "build") {
     const out = [];
     for (const d of docs) {

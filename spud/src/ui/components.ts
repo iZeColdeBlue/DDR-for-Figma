@@ -1,5 +1,6 @@
 // Shared UI components (design/handover HANDOFF §2). Plain DOM, styled by ui.css on the tokens.
 import type { BannerModel } from "./logic";
+import { ANNOTATION_COLORS } from "../companion/colors";
 
 type Child = Node | string | null | undefined | false;
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, any> = {}, ...kids: Child[]): HTMLElementTagNameMap[K] {
@@ -38,6 +39,8 @@ const PATHS = {
   chevronDown: "m6 9 6 6 6-6",
   check: "M20 6 9 17l-5-5",
   chevronUp: "m6 15 6-6 6 6",
+  trash: "M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   github:
     "M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21",
 } as const;
@@ -254,10 +257,11 @@ export function progressHeader(n: number): HTMLDivElement {
   );
 }
 
-export function tabs(active: "docs" | "settings", go: (t: "docs" | "settings") => void): HTMLDivElement {
-  const tab = (t: "docs" | "settings", label: string) =>
+export type Tab = "docs" | "companion" | "settings";
+export function tabs(active: Tab, go: (t: Tab) => void): HTMLDivElement {
+  const tab = (t: Tab, label: string) =>
     h("button", { type: "button", class: "tab", id: "tab-" + t, "aria-current": active === t ? "page" : undefined, onclick: () => go(t) }, label);
-  return h("div", { class: "tabs-hdr" }, h("nav", { class: "tabs", "aria-label": "Sections" }, tab("docs", "Docs"), tab("settings", "Settings")));
+  return h("div", { class: "tabs-hdr" }, h("nav", { class: "tabs", "aria-label": "Sections" }, tab("docs", "Docs"), tab("companion", "Companion"), tab("settings", "Settings")));
 }
 
 /** `##` (screen) or `###` (setup step) heading. tabindex -1 so focus can move here after a screen change. */
@@ -272,9 +276,9 @@ export function heading(level: 1 | 2, text: string, optional = false): HTMLHeadi
 }
 
 // ---------- round 2: section heading, status label, frame link, show more ----------
-/** `### Title` as h2 with a scope tag on the right ("Shared", "Only you"). */
-export const sectionHeading = (text: string, scope: string, id?: string) =>
-  h("div", { class: "section-head" }, h("h2", { class: "h2", id }, h("span", { class: "marker", "aria-hidden": "true" }, "### "), text), tag(scope));
+/** `### Title` as h2. */
+export const sectionHeading = (text: string, id?: string) =>
+  h("div", { class: "section-head" }, h("h2", { class: "h2", id }, h("span", { class: "marker", "aria-hidden": "true" }, "### "), text));
 
 export function statusIcon(kind: StatusKind, size = 16): SVGSVGElement {
   const svg = document.createElementNS(NS, "svg");
@@ -354,3 +358,122 @@ export function screen(parts: { header?: Node; body: Child[]; bodyTop?: boolean;
     parts.footer ? h("footer", { class: "screen-footer" }, ...parts.footer) : null,
   );
 }
+
+// ---------- round 3 (handoff 03 §3): switch, collapsible card, colour picker, note card ----------
+/** Switch with a clickable label as its accessible name. Native button: Space/Enter toggle. */
+export function switchCtl(o: { id: string; label: string; hint?: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }): HTMLDivElement {
+  const toggle = () => !o.disabled && o.onChange(!o.checked);
+  return h(
+    "div",
+    { class: "switch-row" },
+    h(
+      "button",
+      {
+        type: "button",
+        role: "switch",
+        id: o.id,
+        class: "switch",
+        "aria-checked": String(o.checked),
+        "aria-labelledby": o.id + "-l",
+        "aria-disabled": o.disabled ? "true" : undefined,
+        tabindex: o.disabled ? "-1" : undefined,
+        onclick: toggle,
+      },
+      h("span", { class: "thumb", "aria-hidden": "true" }),
+    ),
+    h("span", { class: "switch-l", id: o.id + "-l", onclick: toggle }, o.label),
+    o.hint ? h("span", { class: "switch-hint" }, o.hint) : null,
+  );
+}
+
+/** Collapsible card: the whole header is the toggle button. Collapsed = header only. */
+export function collapsibleCard(o: { id: string; title: string; open: boolean; onToggle: () => void; description?: Child; content: Child[] }): HTMLElement {
+  const panel = "cc-" + o.id;
+  return h(
+    "section",
+    { class: "card ccard" },
+    h(
+      "h2",
+      { class: "ccard-h" },
+      h(
+        "button",
+        { type: "button", id: "cch-" + o.id, class: "ccard-head", "aria-expanded": String(o.open), "aria-controls": panel, onclick: o.onToggle },
+        h("span", { class: "title3" }, o.title),
+        icon(o.open ? "chevronUp" : "chevronDown", 16, 1.8),
+      ),
+    ),
+    o.open ? h("div", { class: "ccard-body", id: panel }, o.description ? h("p", { class: "ccard-desc" }, o.description) : null, ...o.content) : null,
+  );
+}
+
+/** `### Title` list heading that collapses the list below it. */
+export function listHeading(o: { id: string; text: string; open: boolean; controls: string; onToggle: () => void }): HTMLHeadingElement {
+  return h(
+    "h2",
+    { class: "list-h" },
+    h(
+      "button",
+      { type: "button", id: o.id, class: "list-toggle", "aria-expanded": String(o.open), "aria-controls": o.controls, onclick: o.onToggle },
+      h("span", { class: "h2" }, h("span", { class: "marker", "aria-hidden": "true" }, "### "), o.text),
+      icon(o.open ? "chevronUp" : "chevronDown", 16, 1.8),
+    ),
+  );
+}
+
+/** Radio group of the six annotation colours; arrow keys move the selection (roving tabindex). */
+export function colorPicker(o: { id: string; selected: string; onSelect: (name: string) => void }): HTMLDivElement {
+  const names = ANNOTATION_COLORS.map((c) => c.name);
+  const pickAt = (i: number) => {
+    const name = names[(i + names.length) % names.length];
+    o.onSelect(name);
+    document.getElementById(`${o.id}-${name}`)?.focus();
+  };
+  return h(
+    "div",
+    { class: "field" },
+    h("span", { class: "field-l", id: o.id + "-l" }, "Color"),
+    h(
+      "div",
+      { role: "radiogroup", "aria-labelledby": o.id + "-l", class: "swatches" },
+      ...ANNOTATION_COLORS.map((c, i) => {
+        const on = c.name === o.selected;
+        const b = h(
+          "button",
+          { type: "button", role: "radio", id: `${o.id}-${c.name}`, class: "swatch", "aria-checked": String(on), "aria-label": c.name, title: c.name, tabindex: on ? "0" : "-1", onclick: () => pickAt(i) },
+          h("span", { class: "swatch-dot", style: `background:${c.hex}` }, on ? icon("check", 14, 3, "swatch-tick") : null),
+        );
+        b.onkeydown = (e: KeyboardEvent) => {
+          const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+          if (d) (e.preventDefault(), pickAt(i + d));
+        };
+        return b;
+      }),
+    ),
+  );
+}
+
+export function textArea(o: { id: string; value: string; placeholder: string; height: number; label?: string; onInput: (v: string) => void }): HTMLTextAreaElement {
+  const t = h("textarea", { id: o.id, class: "area", value: o.value, placeholder: o.placeholder, style: `height:${o.height}px`, "aria-label": o.label });
+  t.oninput = () => o.onInput(t.value);
+  return t;
+}
+
+/** Note card: date/time, then "Annotated" marker + delete icon button on the right, text, optional full-width action. */
+export const noteCard = (o: { id: string; when: string; text: string; annotated: boolean; onDelete: () => void; action?: HTMLElement }) =>
+  h(
+    "li",
+    { class: "note" },
+    h(
+      "div",
+      { class: "note-head" },
+      h("span", { class: "label" }, o.when),
+      h(
+        "span",
+        { class: "note-tools" },
+        o.annotated ? h("span", { class: "note-mark" }, icon("link", 14, 1.8), "Annotated") : null,
+        h("button", { type: "button", id: "del-" + o.id, class: "icon-btn", "aria-label": `Delete note from ${o.when}`, title: "Delete note", onclick: o.onDelete }, icon("trash", 16, 1.8)),
+      ),
+    ),
+    h("p", { class: "note-t" }, o.text),
+    o.action ?? null,
+  );

@@ -1,4 +1,4 @@
-# DDR for Figma
+# Spud (short for Spec Buddy)
 
 The plugin lives in [`figma-docs-sync/`](figma-docs-sync/README.md).
 
